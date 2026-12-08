@@ -21,7 +21,7 @@
 
 ## 已实现功能
 
-- **语音唤醒**：Wanson ASR，唤醒词 **“小艾小艾”**，关闭词 **“再见再见”**；识别结果经 CPU2 → CPU1 → App 启动/停止 AI 会话。
+- **语音唤醒**：Wanson ASR，唤醒词 **“小艾小艾”**，关闭词 **“再见再见”**（兼容“再见/拜拜”类识别变体）；识别结果经 CPU2 → CPU1 → App 启动/停止 AI 会话。
 - **AI 语音助手**：Agora ConvoAI，唤醒后连接 Agent 服务；Agent 地址 / Token / 启动参数可在网页配置。
 - **中文提示音**：16 kHz 单声道 16-bit WAV，微软 Huihui TTS，存放于 SD NAND 根目录。
 - **双屏界面**：
@@ -187,7 +187,7 @@ Invoke-RestMethod -Method Post -Uri http://<板子IP>/api/ota `
 
 ## 关键配置与注意事项
 
-- **唤醒词链路**：`bk7258_cp1/config` 和 `bk7258_cp2/config` 都必须有 `CONFIG_AI_ASR_MODE_CPU2=y`，且 `app_event_asr_evt_callback()` 不能提前 `return`，否则唤醒词无效或无响应。
+- **唤醒词链路**：`bk7258_cp1/config` 和 `bk7258_cp2/config` 都必须有 `CONFIG_AI_ASR_MODE_CPU2=y`，且 `app_event_asr_evt_callback()` 不能提前 `return`，否则唤醒词无效或无响应。关闭词匹配包含“再见/拜拜”的识别结果（ASR 可能返回“再见拜拜了”“拜拜再见”等变体）；CPU2 的 ASR 日志不走主串口，验证看 `app_evt:...:asr event callback: 1`。
 - **提示音 WAV**：必须是标准 44 字节头（`fmt` 块 16 字节）；带 18 字节 `fmt`（cbSize）的文件会报 `check wav head fail`。文件需放在 SD NAND 根目录，可用 `/api/fs/fetch` 写入。
 - **AI 会话**：唤醒后是否能对话取决于 `server_url` + Token 是否正确、Agent 服务是否可达；配置错误时串口会打印 `convoai_request_token invalid` / `convoai get configs failed`。
 - **待机**：3 分钟待机深睡已取消；网络错误/配网的 5 分钟倒计时仍保留。

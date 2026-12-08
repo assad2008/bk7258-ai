@@ -42,13 +42,18 @@ static int wanson_asr_result_notify_handle(wanson_asr_handle_t wanson_asr, char 
 {
     uint32_t asr_result = 0;
 
+    if (result)
+    {
+        LOGW("asr word: %s\n", result);
+    }
+
 #if (CONFIG_WANSON_ASR_GROUP_VERSION_WORDS_V1)
-    if (os_strcmp(result, "嗨阿古拉") == 0)                 // Recognized wake word: hi armino
+    if (result && os_strcmp(result, "嗨阿古拉") == 0)                 // Recognized wake word: hi armino
     {
         LOGI("%s \n", "hi armino, cmd: 0 ");
         asr_result = 1;
     }
-    else if (os_strcmp(result, "拜拜阿古拉") == 0)     // Recognized: byebye armino
+    else if (result && os_strcmp(result, "拜拜阿古拉") == 0)     // Recognized: byebye armino
     {
         LOGI("%s \n", "byebye armino, cmd: 0 ");
         asr_result = 2;
@@ -59,14 +64,16 @@ static int wanson_asr_result_notify_handle(wanson_asr_handle_t wanson_asr, char 
     }
 #else
 
-    if (os_strcmp(result, "小艾小艾") == 0)                 // Recognized wake word: xiao ai xiao ai
+    if (result && os_strcmp(result, "小艾小艾") == 0)                 // Recognized wake word: xiao ai xiao ai
     {
         LOGI("%s \n", "xiao ai xiao ai, cmd: 0 ");
         asr_result = 1;
     }
-    else if (os_strcmp(result, "再见再见") == 0)
+    else if (result && (os_strcmp(result, "再见再见") == 0 ||
+                        os_strstr(result, "再见") != NULL ||
+                        os_strstr(result, "拜拜") != NULL))
     {
-        LOGI("%s \n", "zaijian zaijian, cmd: 1 ");
+        LOGI("%s \n", "bye bye, cmd: 1 ");
         asr_result = 2;
     }
     else
