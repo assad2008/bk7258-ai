@@ -1,0 +1,5 @@
+is_global = true
+build_property.RootNamespace = FlatBuffers.Core.Test
+build_property.ProjectDir = E:\MyProjects\YeeESP32AI\bk_aidk\components\bk_tflite_micro\tflite-micro\tensorflow\lite\micro\tools\make\downloads\flatbuffers\tests\FlatBuffers.Test\
+build_property.EnableComHosting = 
+build_property.EnableGeneratedComInterfaceComImportInterop = 

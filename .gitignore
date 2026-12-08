@@ -1,0 +1,79 @@
+# ===========================================================================
+# YeeBKChipAI 工作区 .gitignore
+#
+# 用法：在工作区根目录（E:\MyProjects\YeeBKChipAI）执行 git init 后生效。
+# 原则：工具链、上游 SDK、构建产物、固件包、日志、缓存不入库；
+#       应用源码、配置、文档、提示音 / 图片等资源保留。
+# ===========================================================================
+
+# ===== 工具链 / 安装包 / 烧录工具（体积大）=====
+/Armino-Bash/
+/downloads/
+/tools/bkfil/
+
+# ===== 上游 SDK（约 1.7 GB，建议单独管理）=====
+# Windows 适配补丁记录见 DEVELOPMENT_ENV.md；
+# 如需把整个 SDK 纳入版本库，注释掉下面一行。
+/bk_aidk/bk_avdk/
+
+# ===== 构建产物 / OTA 包 =====
+/bk_aidk/build/
+/build/
+*.rbl
+*.map
+*.nm
+*.lst
+*.o
+*.obj
+*.d
+*.su
+*.elf
+*.hex
+*.axf
+
+# ===== 固件分区备份 =====
+/fw_backup_*/
+
+# ===== 日志 / 临时文件 =====
+*.log
+serial_*.log
+*.tmp
+*.bak
+*.orig
+*.rej
+*~
+*.swp
+*.swo
+*.pid
+
+# ===== Python 缓存 / 虚拟环境 =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ===== IDE / 编辑器 =====
+.vscode/
+.idea/
+*.uvguix.*
+*.uvoptx
+*.uvprojx
+JLinkLog.txt
+JLinkSettings.ini
+
+# ===== 操作系统 =====
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ===== 代理 / 临时工作目录 =====
+.workbuddy/
+
+# ===== 敏感信息（不要提交）=====
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
