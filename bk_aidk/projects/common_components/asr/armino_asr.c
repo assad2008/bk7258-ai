@@ -69,6 +69,11 @@ static int wanson_asr_result_notify_handle(wanson_asr_handle_t wanson_asr, char 
         LOGI("%s \n", "xiao ai xiao ai, cmd: 0 ");
         asr_result = 1;
     }
+    else if (result && os_strcmp(result, "回家模式") == 0)            // Show weather / clock page
+    {
+        LOGI("%s \n", "hui jia mo shi, cmd: 2 ");
+        asr_result = 3;
+    }
     else if (result && (os_strcmp(result, "再见再见") == 0 ||
                         os_strstr(result, "再见") != NULL ||
                         os_strstr(result, "拜拜") != NULL))

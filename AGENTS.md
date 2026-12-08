@@ -100,6 +100,7 @@ make bk7258 PROJECT=beken_genie -j8
   - `projects/common_components/bk_app_event/app_event.c` 的 `app_event_asr_evt_callback()` 不能被提前 `return`，否则能识别唤醒词但 App 不启动对话（无提示音、无 AI 响应）。
   - 关闭词为模糊匹配：识别结果包含“再见”或“拜拜”即视为关闭（ASR 常返回“再见拜拜了”“拜拜再见”等变体，精确匹配“再见再见”会漏识别），逻辑在 `armino_asr.c`。
   - CPU2 的 ASR 日志不走主串口，验证关闭词看 App 日志 `app_evt:E(...):asr event callback: 1`（唤醒是 `0`）。
+  - 语音调出天气/时间/日历：说 **“回家模式”**（`armino_asr.c` 返回 3 → CPU1 新事件 `AUD_TRAS_ASR_SHOW_WEATHER_IND` → App `APP_EVT_SHOW_WEATHER` → `weather_app_request_refresh()`）。Wanson 离线词表固定，**没有“屏幕显示”**；如必须新增该词，需要华镇重新生成 `libasr.a` 和 FST 模型。
   - 上述两项被重置后，串口仍可能有正常音频日志但唤醒无反应；可用 `log 1 3` 提高日志级别后对麦克风说“小艾小艾”，出现 `asr event callback: 0` 即识别链路正常。
 - 提示音：`projects/common_components/resource/*_zh.wav` 为中文提示音（16 kHz 单声道 16-bit，微软 Huihui TTS），`app_event.c` 使用 `_zh.wav` 路径；文件需放到 SD NAND 根目录。可用 `POST /api/fs/fetch` 从 PC HTTP 服务写入（见 `HTTP_CONFIG_SERVER.md`）。WAV 必须是标准 44 字节头（`fmt` 块 16 字节）；带 18 字节 `fmt`（含 cbSize）的文件会被 SDK 判定 `check wav head fail` 而无法播放，TTS 生成后需去掉 `fmt` 里的 2 字节 cbSize 并把 `fmt` 长度改为 16。
 - `projects/common_components/bk_countdown/countdown_app.c`：

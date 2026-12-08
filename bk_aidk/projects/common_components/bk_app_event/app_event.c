@@ -127,6 +127,7 @@ extern void agora_convoai_ota_check();
 extern void agora_convoai_engine_load_config();
 extern void agora_convoai_engine_start();
 extern void agora_convoai_engine_stop();
+extern bool weather_app_request_refresh(void);
 
 bk_err_t app_event_send_msg(uint32_t event, uint32_t param)
 {
@@ -159,6 +160,9 @@ void app_event_asr_evt_callback(media_app_evt_type_t event, uint32_t param)
             break;
         case MEDIA_APP_EVT_ASR_STANDBY_IND:
             app_event_send_msg(APP_EVT_ASR_STANDBY, 0);
+            break;
+        case MEDIA_APP_EVT_ASR_SHOW_WEATHER_IND:
+            app_event_send_msg(APP_EVT_SHOW_WEATHER, 0);
             break;
     }
 }
@@ -571,6 +575,10 @@ static void app_event_thread(beken_thread_arg_t data)
                     bk_wifi_set_wifi_media_mode(false);
                     bk_wifi_sta_pm_enable();
                     bk_pm_module_vote_cpu_freq(PM_DEV_ID_AUDIO, PM_CPU_FRQ_240M);
+                    break;
+                case APP_EVT_SHOW_WEATHER:
+                    LOGI("APP_EVT_SHOW_WEATHER\n");
+                    weather_app_request_refresh();
                     break;
 
 //-------------------network event start ------------------------------------------------------------------
