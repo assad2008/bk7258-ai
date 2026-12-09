@@ -533,10 +533,23 @@ static void handle_ai_test(int fd)
     cJSON_free(out);
 }
 
+static void handle_ai_start(int fd)
+{
+#if CONFIG_BK_WSS_TRANS
+    /* Let the app event thread own the WSS state machine; calling
+     * beken_auto_run() from the HTTP thread races with wake/standby. */
+    app_event_send_msg(APP_EVT_ASR_WAKEUP, 0);
+    send_json_msg(fd, 200, true, "AI 会话启动中");
+#else
+    send_json_error(fd, 400, "AI start is only supported in WSS mode");
+#endif
+}
+
 static void handle_ai_stop(int fd)
 {
 #if CONFIG_BK_WSS_TRANS
-    beken_rtc_stop();
+    /* Stop through the app event thread, same path as the close word. */
+    app_event_send_msg(APP_EVT_ASR_STANDBY, 0);
 #else
     agora_convoai_engine_stop();
 #endif
@@ -1858,6 +1871,10 @@ static void http_handle_client(int fd, const struct sockaddr_in *peer)
         }
         if (strcmp(path, "/api/ai/voice-test") == 0) {
             handle_ai_voice_test(fd);
+            return;
+        }
+        if (strcmp(path, "/api/ai/start") == 0) {
+            handle_ai_start(fd);
             return;
         }
         if (strcmp(path, "/api/ai/stop") == 0) {

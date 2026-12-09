@@ -74,6 +74,7 @@ http://<板子IP>/
 | POST | `/api/ai/config` | 修改 Agent 地址/Token/语音配置；语音配置存 `d_ai_agent_params`，唤醒时作为 `agent.config` 发给 Agent 服务端 |
 | POST | `/api/ai/test` | 检测 Agent 地址、Token、ASR/TTS、LLM 配置，返回音色/思考模式/模型 |
 | POST | `/api/ai/voice-test` | 从 Agent 服务端下载测试语音并播放，建议先停止 AI 会话 |
+| POST | `/api/ai/start` | 模拟唤醒，启动一次 AI 会话（调试/联调用） |
 | POST | `/api/ai/stop` | 停止当前 AI 会话 |
 | GET | `/api/display/text` | 双屏显示“你好” |
 | POST | `/api/display/text` | `{"text":"..."}` 双屏显示任意文字（字体含常用中英文字符） |

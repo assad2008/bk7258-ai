@@ -71,6 +71,10 @@ static const uint8 crc8_table[256] =
 #define WSS_AUDIO_BUFFER_SIZE (68*1024)
 #endif
 
+/* Serializes the audio TX path with rtc_websocket_stop(): the audio task
+ * must never touch a session while its mutex/buffers are being freed. */
+static beken_mutex_t s_wss_send_lock = NULL;
+
 void rtc_client_hex_dump(uint8_t *data, uint32_t length)
 {
 	for (int i = 0; i < length; i++)
@@ -963,27 +967,43 @@ void rtc_websocket_audio_receive_text(rtc_session *rtc_session, uint8 *data, uin
 
 int rtc_websocket_audio_send_data(uint8_t *data_ptr, size_t data_len)
 {
-	rtc_session *rtc_session = __get_beken_rtc();
+	int ret = -1;
 
+	if (s_wss_send_lock) {
+		rtos_lock_mutex(&s_wss_send_lock);
+	}
+
+	rtc_session *rtc_session = __get_beken_rtc();
 	if (!rtc_session) {
-		LOGE("rtc_session need to be init\r\n");
-		return -1;
+		goto out;
 	}
 	if (rtc_session->disconnecting_state) {
-		LOGE("wss disconnecting, not send data\r\n");
-		return -1;
+		goto out;
 	}
-	rtos_lock_mutex(&rtc_session->rtc_mutex);
-	transport bk_rtc_ws = rtc_session->bk_rtc_client;
-	db_channel_t *rtc_channel_t = rtc_session->rtc_channel_t;
+	if (!rtc_session->rtc_mutex || !rtc_session->bk_rtc_client || !rtc_session->rtc_channel_t) {
+		goto out;
+	}
+	if (!websocket_client_is_connected(rtc_session->bk_rtc_client)) {
+		goto out;
+	}
 
-	rtc_client_transmission_pack(rtc_channel_t, data_ptr, data_len);
-	int ret = websocket_client_send_binary(bk_rtc_ws, (const char *)rtc_channel_t->tbuf, (data_len + HEAD_SIZE_TOTAL), 10*1000);
-	if (!rtc_session || !rtc_session->rtc_mutex) {
-		LOGE("websocket send binary fail! err:%d\r\n", ret);
-		return ret;
+	rtos_lock_mutex(&rtc_session->rtc_mutex);
+	if (rtc_session->disconnecting_state || !rtc_session->bk_rtc_client || !rtc_session->rtc_channel_t) {
+		rtos_unlock_mutex(&rtc_session->rtc_mutex);
+		goto out;
 	}
+	rtc_client_transmission_pack(rtc_session->rtc_channel_t, data_ptr, data_len);
+	/* 1 s is enough for a 20 ms PCM frame; a longer block stalls the
+	 * microphone ring buffer and makes the whole device look offline. */
+	ret = websocket_client_send_binary(rtc_session->bk_rtc_client,
+	                                   (const char *)rtc_session->rtc_channel_t->tbuf,
+	                                   (data_len + HEAD_SIZE_TOTAL), 1000);
 	rtos_unlock_mutex(&rtc_session->rtc_mutex);
+
+out:
+	if (s_wss_send_lock) {
+		rtos_unlock_mutex(&s_wss_send_lock);
+	}
 	return ret;
 }
 
@@ -1220,7 +1240,15 @@ void rtc_fill_dialog_info(dialog_session_t *dialog_info, char *devId, char *nfcI
 
 rtc_session *rtc_websocket_create(websocket_client_input_t *websocket_cfg, rtc_user_audio_rx_data_handle_cb cb, audio_info_t *info)
 {
+	if (!s_wss_send_lock) {
+		rtos_init_mutex(&s_wss_send_lock);
+	}
+
 	rtc_session *rtc_sess = (rtc_session *)os_malloc(sizeof(rtc_session));
+	if (rtc_sess == NULL) {
+		LOGE("%s, alloc rtc_session fail\n", __func__);
+		return NULL;
+	}
 	memset(rtc_sess, 0, sizeof(rtc_session));
 	int ret = 0;
 	int max_count = 0;
@@ -1302,6 +1330,11 @@ bk_err_t rtc_websocket_stop(rtc_session *rtc_session)
 		BK_LOGE(TAG, "session aleady null\r\n");
 		return BK_FAIL;
 	}
+
+	if (s_wss_send_lock) {
+		rtos_lock_mutex(&s_wss_send_lock);
+	}
+
 	wss_event_deinit(&rtc_session->wss_evt_info);
 	data_stop_timeout_check(&rtc_session->data_read_tmr);
 
@@ -1311,7 +1344,6 @@ bk_err_t rtc_websocket_stop(rtc_session *rtc_session)
 	if(rtc_session->bk_rtc_client) {
 		LOGE("%s stop websocket client\r\n", __func__);
 		rtc_session->disconnecting_state++;
-		rtc_session->bk_rtc_client->ws_event_handler = NULL;
 		websocket_client_destroy((transport)rtc_session->bk_rtc_client);
 		rtc_session->bk_rtc_client = NULL;
 	} else {
@@ -1327,6 +1359,10 @@ bk_err_t rtc_websocket_stop(rtc_session *rtc_session)
 
 	if (rtc_session) {
 		os_free(rtc_session);
+	}
+
+	if (s_wss_send_lock) {
+		rtos_unlock_mutex(&s_wss_send_lock);
 	}
 	return BK_OK;
 }

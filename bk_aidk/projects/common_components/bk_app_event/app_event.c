@@ -517,11 +517,15 @@ static void app_event_thread(beken_thread_arg_t data)
                     break;
                 case APP_EVT_CONVOAI_OTA_CHECK:
                     LOGI("APP_EVT_CONVOAI_OTA_CHECK\n");
+#if !CONFIG_BK_WSS_TRANS
                     agora_convoai_ota_check();
+#endif
                     break;
                 case APP_EVT_CONVOAI_CONFIG_LOADING:
                     LOGI("APP_EVT_CONVOAI_CONFIG_LOADING\n");
+#if !CONFIG_BK_WSS_TRANS
                     agora_convoai_engine_load_config();
+#endif
                     break;
                 case APP_EVT_CONVOAI_START_TIMER_EXPIRE:
                     LOGI("APP_EVT_CONVOAI_START_TIMER_EXPIRE\n");
@@ -601,7 +605,10 @@ static void app_event_thread(beken_thread_arg_t data)
                     agora_convoai_engine_stop();
 #endif
                     bk_wifi_set_wifi_media_mode(false);
-                    bk_wifi_sta_pm_enable();
+                    /* Keep Wi-Fi power save off: with the WSS agent the
+                     * device stays online while idle, and PS caused
+                     * sporadic disconnects/reconnect storms on some APs. */
+                    bk_wifi_sta_pm_disable();
                     bk_pm_module_vote_cpu_freq(PM_DEV_ID_AUDIO, PM_CPU_FRQ_240M);
                     break;
                 case APP_EVT_SHOW_WEATHER:

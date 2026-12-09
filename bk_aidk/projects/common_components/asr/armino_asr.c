@@ -38,6 +38,25 @@ int aec_output_callback(void *asr_data, void *user_data)
     return bk_wanson_asr_data_write(gl_wanson_asr, (int16_t *)asr_data_ptr->data, asr_data_ptr->size);
 }
 
+#if !CONFIG_WANSON_ASR_GROUP_VERSION_WORDS_V1
+static int is_asr_close_word(const char *result)
+{
+    size_t len;
+
+    if (!result) {
+        return 0;
+    }
+    len = strlen(result);
+    /* Accept the known variants ("再见再见", "再见拜拜了", ...), but do
+     * not treat a long sentence that merely contains "再见" as a close
+     * command.  UTF-8 Chinese is 3 bytes per character. */
+    if (len == 0 || len > 24) {
+        return 0;
+    }
+    return (os_strstr(result, "再见") != NULL || os_strstr(result, "拜拜") != NULL);
+}
+#endif
+
 static int wanson_asr_result_notify_handle(wanson_asr_handle_t wanson_asr, char *result, void *params)
 {
     uint32_t asr_result = 0;
@@ -74,9 +93,7 @@ static int wanson_asr_result_notify_handle(wanson_asr_handle_t wanson_asr, char 
         LOGI("%s \n", "hui jia mo shi, cmd: 2 ");
         asr_result = 3;
     }
-    else if (result && (os_strcmp(result, "再见再见") == 0 ||
-                        os_strstr(result, "再见") != NULL ||
-                        os_strstr(result, "拜拜") != NULL))
+    else if (is_asr_close_word(result))
     {
         LOGI("%s \n", "bye bye, cmd: 1 ");
         asr_result = 2;

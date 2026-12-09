@@ -88,6 +88,7 @@ static bool video_en = false;
 bool g_button_flag = false;
 static beken_thread_t  rtc_thread_hdl = NULL;
 static beken_semaphore_t rtc_sem = NULL;
+static volatile bool rtc_starting = false;
 bool rtc_runing = false;
 audio_info_t audio_info = {};
 rtc_session *beken_rtc = NULL;
@@ -281,9 +282,10 @@ void rtc_websocket_msg_handle(char *json_text, unsigned int size)
 			rtc_session *sess = __get_beken_rtc();
 			if (sess) {
 				sess->disconnecting_state = 0;
-				if (sess->bk_rtc_client) {
-					__send_agent_config(sess->bk_rtc_client);
-				}
+				/* Do NOT send agent.config from here: this callback runs
+				 * inside ws_client_recv() while client->mutex is held, and
+				 * websocket_client_send_text() would try to lock it again.
+				 * beken_rtc_main() sends it after the join succeeds. */
 			}
 #if CONFIG_BK_WSS_TRANS_NOPSRAM
             websocket_event_send_msg(WSS_EVT_SERVER_HELLO, 0);
@@ -490,17 +492,25 @@ void beken_rtc_main(void)
 	websocket_cfg.ws_event_handler = rtc_websocket_event_handler;
 	audio_tras_register_tx_data_func(rtc_websocket_audio_send_data);
 	os_memcpy(&audio_info, &general_audio, sizeof(general_audio));
-	rtc_session *rtc_session = rtc_websocket_create(&websocket_cfg, rtc_user_audio_rx_data_handle, &audio_info);
-    if (rtc_session == NULL)
+	rtc_session *sess = rtc_websocket_create(&websocket_cfg, rtc_user_audio_rx_data_handle, &audio_info);
+    if (sess == NULL)
     {
         LOGE("rtc_websocket_create fail\r\n");
+        rtc_runing = false;
+        rtc_thread_hdl = NULL;
+        if (rtc_sem) {
+            rtos_set_semaphore(&rtc_sem);
+        }
+        rtos_delete_thread(NULL);
         return;
     }
-	beken_rtc = rtc_session;
+	beken_rtc = sess;
 
     rtc_runing = true;
 
-    rtos_set_semaphore(&rtc_sem);
+    if (rtc_sem) {
+        rtos_set_semaphore(&rtc_sem);
+    }
 
     /* wait until we join channel successfully */
     int wait_ms = 0;
@@ -520,6 +530,12 @@ void beken_rtc_main(void)
 
     LOGI("-----beken_rtc_join_channel success-----\r\n");
 
+    if (beken_rtc && beken_rtc->bk_rtc_client) {
+        /* Safe here: this is the beken_rtc thread, not the websocket RX
+         * callback that holds client->mutex. */
+        __send_agent_config(beken_rtc->bk_rtc_client);
+    }
+
     /* turn on video */
     if (video_en)
     {
@@ -538,6 +554,10 @@ void beken_rtc_main(void)
     }
 
 exit:
+    /* Stop feeding the websocket before tearing the session down. */
+    g_connected_flag = false;
+    rtc_runing = false;
+
 #ifndef CONFIG_AUD_INTF_SUPPORT_PROMPT_TONE
     /* free audio  */
     if (audio_en)
@@ -551,26 +571,28 @@ exit:
         video_turn_off();
     }
 
-	rtc_websocket_stop(__get_beken_rtc());
-	beken_rtc = NULL;
+    if (beken_rtc)
+    {
+        rtc_session *sess = beken_rtc;
+        beken_rtc = NULL;
+        rtc_websocket_stop(sess);
+    }
     audio_en = false;
     video_en = false;
-
-    g_connected_flag = false;
 
     /* delete task */
     rtc_thread_hdl = NULL;
 
-    rtc_runing = false;
-
-    rtos_set_semaphore(&rtc_sem);
+    if (rtc_sem) {
+        rtos_set_semaphore(&rtc_sem);
+    }
 
     rtos_delete_thread(NULL);
 }
 
 bk_err_t beken_rtc_stop(void)
 {
-    if (!rtc_runing)
+    if (!rtc_runing && rtc_thread_hdl == NULL)
     {
         LOGI("beken rtc not start\n");
         return BK_OK;
@@ -578,10 +600,36 @@ bk_err_t beken_rtc_stop(void)
 
     rtc_runing = false;
 
-    rtos_get_semaphore(&rtc_sem, BEKEN_NEVER_TIMEOUT);
+    /* If a start is still handshaking, let it finish first. Otherwise
+     * beken_rtc_main() could set rtc_runing back to true after we
+     * already asked it to stop. */
+    if (rtc_starting)
+    {
+        int wait_ms = 0;
+        while (rtc_starting && wait_ms < 10000)
+        {
+            rtos_delay_milliseconds(10);
+            wait_ms += 10;
+        }
+        rtc_runing = false;
+    }
 
-    rtos_deinit_semaphore(&rtc_sem);
-    rtc_sem = NULL;
+    if (rtc_sem)
+    {
+        if (rtos_get_semaphore(&rtc_sem, 20000) == BK_OK)
+        {
+            rtos_deinit_semaphore(&rtc_sem);
+            rtc_sem = NULL;
+        }
+        else
+        {
+            LOGW("beken rtc stop timeout, keep semaphore\n");
+        }
+    }
+    else
+    {
+        LOGW("beken rtc sem already released\n");
+    }
 
     return BK_OK;
 }
@@ -590,10 +638,17 @@ static bk_err_t beken_rtc_start(void)
 {
     bk_err_t ret = BK_OK;
 
-    if (rtc_runing)
+    if (rtc_runing || rtc_thread_hdl != NULL)
     {
         LOGI("beken rtc already start, Please close and then reopens\n");
         return BK_FAIL;
+    }
+
+    /* The previous session may have exited by itself (join timeout). */
+    if (rtc_sem)
+    {
+        rtos_deinit_semaphore(&rtc_sem);
+        rtc_sem = NULL;
     }
 
     ret = rtos_init_semaphore(&rtc_sem, 1);
@@ -624,7 +679,20 @@ static bk_err_t beken_rtc_start(void)
         goto fail;
     }
 
-    rtos_get_semaphore(&rtc_sem, BEKEN_NEVER_TIMEOUT);
+    /* beken_rtc_main() posts this after the websocket client has been
+     * created, or after it has failed and cleaned itself up. */
+    ret = rtos_get_semaphore(&rtc_sem, 10000);
+    if (ret != BK_OK || !rtc_runing)
+    {
+        LOGE("%s, %d, beken rtc failed to start, ret:%d running:%d\n",
+             __func__, __LINE__, ret, rtc_runing);
+        if (ret == BK_OK && rtc_sem)
+        {
+            rtos_deinit_semaphore(&rtc_sem);
+            rtc_sem = NULL;
+        }
+        return BK_FAIL;
+    }
 
     LOGI("create beken app task complete\n");
 
@@ -644,13 +712,23 @@ fail:
 /* call this api when wifi autoconnect */
 void beken_auto_run(void)
 {
-    if (!rtc_runing)
+    if (rtc_runing || rtc_starting || rtc_thread_hdl != NULL)
     {
-       // bk_genie_wakeup_agent();
-        audio_en = true;
-        video_en = false;
-        beken_rtc_start();
+        LOGI("beken rtc already running or starting\n");
+        return;
     }
+
+    // bk_genie_wakeup_agent();
+    audio_en = true;
+    video_en = false;
+    rtc_starting = true;
+    if (beken_rtc_start() != BK_OK)
+    {
+        LOGE("beken rtc start fail\n");
+        audio_en = false;
+        video_en = false;
+    }
+    rtc_starting = false;
 }
 
 void cli_beken_rtc_test_cmd(char *pcWriteBuffer, int xWriteBufferLen, int argc, char **argv)
