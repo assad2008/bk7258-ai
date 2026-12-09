@@ -512,7 +512,11 @@ static void app_event_thread(beken_thread_arg_t data)
                     break;
                 case APP_EVT_CONVOAI_EXIT:
                     LOGI("APP_EVT_CONVOAI_EXIT\n");
+#if CONFIG_BK_WSS_TRANS
+                    beken_rtc_stop();
+#else
                     agora_convoai_engine_stop();
+#endif
                     break;
                 case APP_EVT_CONVOAI_CHANGE_LVGL_RESOURCE:
                     LOGI("APP_EVT_CONVOAI_CHANGE_LVGL_RESOURCE. ir_mode=%d\n", image_recognition_mode_enable);
@@ -544,7 +548,11 @@ static void app_event_thread(beken_thread_arg_t data)
                     bk_pm_module_vote_cpu_freq(PM_DEV_ID_AUDIO, PM_CPU_FRQ_480M);
                     bk_wifi_sta_pm_disable();
                     bk_wifi_set_wifi_media_mode(true);
+#if CONFIG_BK_WSS_TRANS
+                    beken_auto_run();
+#else
                     agora_convoai_engine_start();
+#endif
 #if (CONFIG_DUAL_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_FONT_DISPLAY)
                     lvgl_app_init();
 #endif
@@ -571,7 +579,11 @@ static void app_event_thread(beken_thread_arg_t data)
 #if (CONFIG_DUAL_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_FONT_DISPLAY)
                     lvgl_app_deinit();
 #endif
+#if CONFIG_BK_WSS_TRANS
+                    beken_rtc_stop();
+#else
                     agora_convoai_engine_stop();
+#endif
                     bk_wifi_set_wifi_media_mode(false);
                     bk_wifi_sta_pm_enable();
                     bk_pm_module_vote_cpu_freq(PM_DEV_ID_AUDIO, PM_CPU_FRQ_240M);

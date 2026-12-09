@@ -1,0 +1,488 @@
+# 完全自研语音 Agent（Beken WebSocket + 阿里云 ASR/TTS）
+
+## 1. 这是什么
+
+这是 `SELF_HOSTED_AGENT.md` 的落地版本：
+
+```text
+BK7258 麦克风 PCM 16k/20ms
+        │  WebSocket binary（16 字节帧头 + PCM）
+        ▼
+Python Agent Server（本目录）
+        │  VAD
+        ├─ 阿里云一句话识别（ASR）
+        ├─ 通义千问 / DeepSeek（LLM）
+        └─ 阿里云语音合成（TTS，PCM 16k）
+        │  WebSocket binary
+        ▼
+BK7258 扬声器播放
+```
+
+**运行时不再依赖 Agora / ConvoAI。** 音频通道复用固件已有的 Beken WebSocket
+（`bk_wss`），服务端完全自己实现 ASR/LLM/TTS。
+
+---
+
+## 2. 为什么不是原来的 `/agent/start`
+
+原来的 `/agent/start` 只是让 Agora 把一个 ConvoAI Agent 拉进 RTC 频道。
+只要音频还在 Agora RTC 里，服务端就必须有 Agora RTC 客户端；Python 没有成熟的
+官方 RTC SDK。因此本方案改用固件里已有的 `bk_wss` WebSocket 音频通道：
+
+- 设备端：`bk_wss` 把麦克风 PCM 打成二进制帧发到 `wss://<server>/ws`
+- 服务端：Python 直接处理 PCM，运行 VAD/ASR/LLM/TTS
+- 设备端：把服务端返回的 PCM 帧直接写扬声器
+
+固件只需要：
+
+1. 打开 `CONFIG_BK_WSS_TRANS`；
+2. 把 WebSocket URL 指向本服务；
+3. 唤醒时调用 `beken_auto_run()`，关闭时调用 `beken_rtc_stop()`。
+
+---
+
+## 3. 固件协议
+
+### 3.1 握手
+
+设备连上 `/ws` 后发送：
+
+```json
+{
+  "type": "hello",
+  "config": {
+    "version": 2,
+    "audio": {
+      "to_server": {
+        "format": "pcm",
+        "sample_rate": 16000,
+        "channels": 1,
+        "frame_duration": 20
+      },
+      "from_server": {
+        "format": "pcm",
+        "sample_rate": 16000,
+        "channels": 1,
+        "frame_duration": 20
+      }
+    }
+  }
+}
+```
+
+服务端必须回：
+
+```json
+{"type": "hello_response", "code": 200, "msg": "ok"}
+```
+
+设备端 `rtc_websocket_parse_hello()` 检查 `code` 和 `msg`，`code` 必须是 200。
+
+### 3.2 音频二进制帧
+
+每个 WebSocket binary message：
+
+| 偏移 | 长度 | 字段 | 值 |
+|------|------|------|----|
+| 0 | 2 | magic | `0xF0D5`，小端 |
+| 2 | 2 | flags | bit0 = CRC 有效 |
+| 4 | 4 | timestamp | 毫秒，小端 |
+| 8 | 2 | sequence | 递增 |
+| 10 | 2 | length | PCM 字节数 |
+| 12 | 1 | crc | CRC8，初值 `0xFF` |
+| 13 | 3 | reserved | 0 |
+| 16 | N | payload | PCM s16le mono 16 kHz |
+
+20 ms @ 16 kHz = 640 字节 PCM，整帧 656 字节。
+
+### 3.3 可选文本消息
+
+- `{"type":"request_text","text":"用户说的话"}`：设备可显示用户字幕
+- `{"type":"reply_text","text":"小艾的回复"}`：设备可显示回复字幕
+- `{"type":"response.audio.done"}`：本轮 TTS 播放结束
+- `{"type":"agent.config","config":{...}}`：设备唤醒后上报板子网页保存的语音设置（音色、语速、音量、人设、模型、思考模式），服务端应用并写入 `data/agent_settings.json`
+
+固件在收到 `hello_response` 后会发送一次 `agent.config`；当前非
+`CONFIG_BK_WSS_TRANS_NOPSRAM` 固件只处理 `hello_response` 和字幕，`reply_text`
+在 `CONFIG_SINGLE_SCREEN_FONT_DISPLAY` 下显示。不发字幕也不影响语音。
+
+---
+
+## 4. 阿里云准备
+
+### 4.1 智能语音交互（ASR + TTS）
+
+1. 开通 **智能语音交互**；
+2. 创建项目，选择中文/16 kHz 模型，记录 **AppKey**；
+3. 创建 RAM 用户，授予调用 `CreateToken` 的权限，记录 **AccessKey ID/Secret**；
+4. 把 AccessKey、AppKey、地域填入 `.env`。
+
+```dotenv
+ALIYUN_ACCESS_KEY_ID=...
+ALIYUN_ACCESS_KEY_SECRET=...
+NLS_APP_KEY=...
+NLS_REGION=cn-shanghai
+NLS_TTS_VOICE=zhixiaobai
+```
+
+服务端用 AccessKey 调 `CreateToken` 拿 NLS Token（缓存到过期前 60 秒），
+再用 Token 调：
+
+- ASR：`POST https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/asr`
+- TTS：`POST https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/tts`
+
+> 国内站 Token 域名是 `nls-meta.cn-shanghai.aliyuncs.com`，API 版本 `2019-02-28`；
+> 国际站是 `nlsmeta.<region>.aliyuncs.com`，版本 `2019-07-17`。代码会按
+> `NLS_REGION` 自动选择，`.env` 里也可显式覆盖。
+
+### 4.2 大模型（二选一）
+
+**通义千问（推荐，和阿里云同一套账号）**
+
+```dotenv
+LLM_PROVIDER=dashscope
+LLM_API_KEY=sk-...
+LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
+LLM_MODEL=qwen-plus
+```
+
+**DeepSeek**
+
+```dotenv
+LLM_PROVIDER=deepseek
+LLM_API_KEY=sk-...
+LLM_BASE_URL=https://api.deepseek.com/chat/completions
+LLM_MODEL=deepseek-flash
+```
+
+**本地 Ollama**
+
+```dotenv
+LLM_PROVIDER=ollama
+LLM_BASE_URL=http://127.0.0.1:11434/v1/chat/completions
+LLM_MODEL=qwen2.5:7b
+```
+
+---
+
+## 5. 本地先跑通协议（不需要阿里云 Key）
+
+```bash
+cd agent_server
+python -m pip install -r requirements-dev.txt
+cp .env.example .env
+```
+
+`.env` 里先设：
+
+```dotenv
+MOCK_PIPELINE=1
+DEVICE_TOKENS=test-token
+SEND_GREETING=0
+```
+
+启动：
+
+```bash
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+另开终端，模拟设备：
+
+```bash
+python scripts/fake_device.py --host 127.0.0.1 --port 8000 --token test-token
+```
+
+预期：
+
+```text
+server: {"type": "hello_response", "code": 200, "msg": "ok"}
+server text: {"type": "request_text", "text": "你好小艾"}
+server text: {"type": "reply_text", "text": "..."}
+server text: {"type": "response.audio.done", ...}
+received ... bytes, saved received.wav
+```
+
+`received.wav` 就是服务端发给设备的 PCM（mock 模式是提示音）。
+
+运行单测：
+
+```bash
+python -m pytest -q
+```
+
+---
+
+## 6. 接真实阿里云
+
+把 `.env` 改成：
+
+```dotenv
+MOCK_PIPELINE=0
+ALIYUN_ACCESS_KEY_ID=...
+ALIYUN_ACCESS_KEY_SECRET=...
+NLS_APP_KEY=...
+NLS_REGION=cn-shanghai
+NLS_TTS_VOICE=zhixiaobai
+LLM_API_KEY=...
+LLM_MODEL=qwen-plus
+```
+
+重新启动，用一段 16k 单声道 16-bit WAV 测试：
+
+```bash
+python scripts/fake_device.py --host 127.0.0.1 --port 8000 \
+  --token test-token --wav test.wav --output reply.wav
+```
+
+服务端日志应出现：
+
+```text
+device hello: format=pcm rate=16000 ...
+VAD utterance: 1.60 s
+user: ...
+assistant: ...
+TTS ok: ...
+```
+
+如果 ASR 报 `40000001`，检查 NLS Token/AccessKey/AppKey；如果 TTS 返回 JSON，
+把日志里的错误码对照阿里云文档。
+
+> 调试技巧：`MOCK_PIPELINE=0` + `LLM_PROVIDER=mock` 表示**真实阿里云 ASR/TTS +
+> mock 大模型**，适合先验证整机语音链路；填好 `LLM_API_KEY` 后再把
+> `LLM_PROVIDER` 改回 `dashscope`。
+
+### 6.1 后台设置（板子后台为主，`/admin` 调试）
+
+日常设置请在板子后台 `http://<板子IP>/` 的“AI / 大模型配置”里改：音色、语速、
+音量、人设、模型、思考模式。保存后存在板子 `d_ai_agent_params`，每次唤醒连上
+WebSocket 会作为 `agent.config` 发给服务端，并写入 `data/agent_settings.json`。
+板子参数区约 1023 字节，人设建议不超过 240 个汉字。
+
+服务端另保留一个调试/试听页：
+
+```text
+http://<服务器IP>:<端口>/admin
+```
+
+本机调试就是 `http://127.0.0.1:8771/admin`（按实际端口）。第一次进入输入
+`.env` 里的 `ADMIN_TOKEN`，浏览器只在本机记住它。页面上可以改：
+
+- **音色**：18 个阿里云普通话/童声/男声，可点“试听当前音色”直接合成；
+- **语速**：`-500 ~ 500`（约 0.5x ~ 2x），音量 `0 ~ 100`；
+- **人设**：系统提示词，保存后从下一轮对话开始生效；
+- **模型**：模型名 + 是否开启思考模式。默认关闭；DeepSeek 会发送
+  `{"thinking":{"type":"disabled"}}`，首句延迟明显更低。
+
+服务端设置保存在 `data/agent_settings.json`，优先级高于 `.env`；点“恢复默认”回到
+`.env` 的初始值。`ADMIN_TOKEN` 为空时后台 API 会被禁用（403）。板子下一次唤醒时
+会用它自己的配置覆盖服务端设置。
+
+---
+
+## 7. 部署
+
+### 7.1 systemd + venv
+
+```bash
+sudo useradd --system --home /opt/bk7258-wss-agent --shell /usr/sbin/nologin agent
+sudo mkdir -p /opt/bk7258-wss-agent
+sudo chown -R agent:agent /opt/bk7258-wss-agent
+
+cd /opt/bk7258-wss-agent
+sudo -u agent python3 -m venv .venv
+sudo -u agent .venv/bin/pip install -r requirements.txt
+sudo -u agent cp .env.example .env
+sudo -u agent chmod 600 .env
+sudo -u agent mkdir -p data
+# 编辑 .env
+```
+
+安装 systemd：
+
+```bash
+sudo cp deploy/agent-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now agent-server
+sudo systemctl status agent-server
+curl http://127.0.0.1:8000/healthz
+```
+
+### 7.2 Docker
+
+```bash
+cp .env.example .env
+mkdir -p data
+# 如果容器内 UID 10001 无法写 data：
+# sudo chown -R 10001:10001 data
+docker compose up -d --build
+docker compose logs -f
+```
+
+### 7.3 HTTPS / WebSocket 反代
+
+Caddy（自动处理 WebSocket）：
+
+```caddyfile
+agent.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+Nginx：
+
+```nginx
+location /ws {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 3600s;
+}
+```
+
+设备使用：
+
+```text
+Agent 服务地址：https://agent.example.com
+WebSocket：wss://agent.example.com/ws?token=<设备Token>
+```
+
+只放行 80/443，不要直接暴露 8000。
+
+---
+
+## 8. 固件补丁
+
+### 8.1 打开配置
+
+`projects/beken_genie/config/bk7258/config` 增加：
+
+```text
+CONFIG_WEBSOCKET=y
+CONFIG_WEBSOCKET_TLS=y
+CONFIG_BK_WSS_TRANS=y
+CONFIG_AGENT_WSS_URL="wss://agent.example.com/ws"
+```
+
+### 8.2 服务器 URL
+
+`bk_wss_main.c` 里原本硬编码：
+
+```c
+websocket_cfg.uri = "wss://ai.aclsemi.com:9015";
+```
+
+改为从设备网页的 `d_ai_server_url` + `d_ai_token_id` 生成：
+
+```text
+http://192.168.10.55:8000  -> ws://192.168.10.55:8000/ws?token=...
+https://agent.example.com  -> wss://agent.example.com/ws?token=...
+```
+
+### 8.3 唤醒/关闭
+
+`app_event.c`：
+
+```c
+#if CONFIG_BK_WSS_TRANS
+    beken_auto_run();
+#else
+    agora_convoai_engine_start();
+#endif
+```
+
+关闭同理调用 `beken_rtc_stop()`。
+
+### 8.4 HTTP 配置页“停止 AI 会话”
+
+`http_config_server.c` 的 `handle_ai_stop()` 在 `CONFIG_BK_WSS_TRANS` 下调用
+`beken_rtc_stop()`。
+
+### 8.5 构建
+
+```bash
+cd bk_aidk
+make bk7258_cp1 PROJECT=beken_genie -j8
+make bk7258_cp2 PROJECT=beken_genie -j8
+make bk7258 PROJECT=beken_genie -j8
+```
+
+OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
+
+> 板子网页“AI / 大模型配置”里的音色、语速、音量、人设、模型、思考模式会保存到
+> easyflash 的 `d_ai_agent_params`，唤醒后作为 `agent.config` 发给服务端；`.env`
+> 里的对应项只作为初始默认值。
+
+---
+
+## 9. 设备配置与验收
+
+1. 设备网页“Agent 服务地址”填 `https://agent.example.com`；
+2. “设备 Token”填 `DEVICE_TOKENS` 里的值；
+3. 保存，重启/唤醒；
+4. 对设备说“小艾小艾”，然后说话；
+5. 服务端日志应依次出现：
+   - `WebSocket /ws?token=... [accepted]`
+   - `device hello: format=pcm ...`
+   - `VAD utterance: ...`
+   - `user: ...`
+   - `assistant: ...`
+   - `TTS ok ...`
+6. 设备应能听到回复；说“再见再见”停止会话。
+
+---
+
+## 10. 配置项
+
+| 变量 | 默认 | 说明 |
+|------|------|------|
+| `DEVICE_TOKENS` | 空 | 设备 Token，逗号分隔；为空时开发模式放行 |
+| `ADMIN_TOKEN` | 空 | 后台页面 `/admin` 与 `/admin/*` 的登录 Token；为空则后台 API 禁用 |
+| `ALIYUN_ACCESS_KEY_ID` | 空 | RAM AccessKey |
+| `ALIYUN_ACCESS_KEY_SECRET` | 空 | RAM Secret |
+| `NLS_APP_KEY` | 空 | 智能语音交互项目 AppKey |
+| `NLS_REGION` | `cn-shanghai` | 地域 |
+| `NLS_TTS_VOICE` | `zhixiaobai` | 发音人初始值，可在后台页面改 |
+| `NLS_TTS_SPEED` | 0 | 语速初始值 -500~500，可在后台改 |
+| `LLM_PROVIDER` | `dashscope` | dashscope/deepseek/openai/ollama |
+| `LLM_API_KEY` | 空 | 大模型 Key |
+| `LLM_MODEL` | `qwen-plus` | 模型名初始值，可在后台改 |
+| `LLM_THINKING` | 0 | 模型思考模式初始值，默认关闭；后台可改 |
+| `AGENT_SYSTEM_PROMPT` | 内置 | 人设 |
+| `VAD_ENERGY_THRESHOLD` | 450 | 能量阈值，嘈杂环境调高 |
+| `VAD_END_MS` | 600 | 静音多久算说完 |
+| `VAD_MAX_SPEECH_MS` | 15000 | 单段最长 |
+| `MOCK_PIPELINE` | 0 | 1 = 本地假 ASR/LLM/TTS |
+| `SEND_GREETING` | 1 | 连接后是否主动问候 |
+| `TTS_PREBUFFER_MS` | 300 | 首个语音帧前预填给设备的音频量 |
+| `TTS_BUFFER_LOW_MS` | 400 | 设备缓冲区低于该值就补发（估算值） |
+| `TTS_BURST_MS` | 120 | 每次补发的音频长度 |
+| `TTS_SEND_TICK_MS` | 30 | 缓冲区检查周期 |
+
+---
+
+## 11. 故障排查
+
+| 现象 | 排查 |
+|------|------|
+| WebSocket 连不上 | 反向代理是否支持 Upgrade；URL 是否 `/ws`；token 是否匹配 |
+| 连上但设备没声音 | 服务端是否收到 binary；VAD 是否触发；TTS 是否返回 PCM；设备扬声器音量 |
+| 一直 `VAD` 不触发 | `VAD_ENERGY_THRESHOLD` 太高；麦克风增益/采样率不对；先看服务端是否收到帧 |
+| ASR 40000001 | NLS Token 无效/过期；AccessKey、AppKey、地域是否配套 |
+| ASR 41010101 | 采样率/模型不匹配；项目模型是否 16k 中文 |
+| TTS 返回 JSON | 看错误码；发音人/文本长度/TTS 权限 |
+| 设备播放卡顿 | 服务端是否保持约 300–500 ms 预缓冲（`TTS_PREBUFFER_MS`/`TTS_BUFFER_LOW_MS`）；网络抖动；降低 TTS 语速或换更短回复 |
+| 首响太慢 | 后台关闭模型思考；本地 ASR 换 small；LLM 换 qwen-turbo/DeepSeek；TTS 文本拆短 |
+| 后台打不开 / 401 / 403 | `/admin` 用服务器 IP:端口；Token 是 `.env` 的 `ADMIN_TOKEN`；为空时后台 API 禁用 |
+| 设备重复唤醒 | 固件 ASR 问题，不是本服务；检查唤醒词配置 |
+
+---
+
+## 12. 注意事项
+
+- 阿里巴巴 TTS 单次文本最多 300 字符；服务端已按句子拆分。
+- NLS Token 用 AccessKey 在服务端获取并缓存；不要把 AccessKey/Token 写进固件。
+- 设备 Token 通过 URL query 传递；请使用 URL-safe 随机串，并只走 `wss://`。
+- 设备音频固定 PCM 16 kHz/20 ms；如改固件采样率，服务端 `SAMPLE_RATE`/`FRAME_MS` 要同步。
+- 后台改的音色/语速/人设/模型/思考模式存 `data/agent_settings.json`，重启保留；删掉该文件或点“恢复默认”即回到 `.env`。

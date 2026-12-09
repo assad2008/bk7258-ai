@@ -49,7 +49,13 @@ extern bool rx_spk_data_flag;
 #define VIDEO_FRAME_INTERVAL_MS            500
 
 
+#if CONFIG_BK_WSS_TRANS
+/* WSS owns the public g_connected_flag; keep the unused Agora copy private
+ * so both transports can be compiled in the same image. */
+static bool g_connected_flag = false;
+#else
 bool g_connected_flag = false;
+#endif
 bool g_agent_offline = true;
 static bool audio_en = false;
 static bool video_en = false;

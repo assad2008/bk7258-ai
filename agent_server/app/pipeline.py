@@ -1,0 +1,416 @@
+"""VAD and the voice pipeline: VAD -> ASR -> LLM -> TTS -> PCM frames."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import struct
+from dataclasses import dataclass, field
+
+from .protocol import (
+    FRAME_BYTES,
+    FRAME_MS,
+    SAMPLE_RATE,
+    chunk_pcm,
+    hello_response,
+    pack_frame,
+    reply_text,
+    request_text,
+    response_audio_done,
+)
+from .runtime_settings import RuntimeSettingsError
+from .settings import Settings
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class VADResult:
+    event: str | None = None  # "start" | "end"
+    utterance: bytes | None = None
+
+
+class EnergyVAD:
+    """Simple RMS VAD with pre-roll and hangover.
+
+    Good enough for a quiet toy in a room; `webrtcvad` can be added later
+    without changing the pipeline interface.
+    """
+
+    def __init__(self, settings: Settings):
+        self._settings = settings
+        self._frame_ms = settings.frame_ms
+        self._threshold = settings.vad_energy_threshold
+        self._start_frames = max(1, settings.vad_start_ms // self._frame_ms)
+        self._end_frames = max(1, settings.vad_end_ms // self._frame_ms)
+        self._min_frames = max(1, settings.vad_min_speech_ms // self._frame_ms)
+        self._max_bytes = settings.vad_max_speech_ms * settings.sample_rate * 2 // 1000
+        self._pre_roll_frames = max(1, 200 // self._frame_ms)
+
+        self._pre: list[bytes] = []
+        self._buffer = bytearray()
+        self._in_speech = False
+        self._speech_frames = 0
+        self._silence_frames = 0
+
+    def _is_speech(self, frame: bytes) -> bool:
+        if len(frame) < 2:
+            return False
+        count = len(frame) // 2
+        samples = struct.unpack_from(f"<{count}h", frame)
+        energy = sum(sample * sample for sample in samples) / count
+        return energy >= self._threshold
+
+    def process(self, frame: bytes) -> VADResult:
+        speech = self._is_speech(frame)
+
+        if not self._in_speech:
+            if speech:
+                self._pre.append(frame)
+                if len(self._pre) > self._pre_roll_frames:
+                    self._pre.pop(0)
+                self._speech_frames += 1
+                if self._speech_frames >= self._start_frames:
+                    self._in_speech = True
+                    self._buffer = bytearray(b"".join(self._pre))
+                    self._pre.clear()
+                    self._speech_frames = 0
+                    self._silence_frames = 0
+                    return VADResult("start")
+            else:
+                self._pre.clear()
+                self._speech_frames = 0
+            return VADResult()
+
+        self._buffer.extend(frame)
+        if speech:
+            self._silence_frames = 0
+        else:
+            self._silence_frames += 1
+
+        if self._silence_frames >= self._end_frames:
+            return self._finish()
+        if len(self._buffer) >= self._max_bytes:
+            logger.info("VAD max utterance length reached, cutting")
+            return self._finish()
+        return VADResult()
+
+    def _finish(self) -> VADResult:
+        utterance = bytes(self._buffer)
+        self._buffer = bytearray()
+        self._in_speech = False
+        self._speech_frames = 0
+        self._silence_frames = 0
+        self._pre.clear()
+        if len(utterance) < self._settings.sample_rate * 2 * self._min_frames // 1000:
+            return VADResult()
+        logger.info("VAD utterance: %.2f s", len(utterance) / (self._settings.sample_rate * 2))
+        return VADResult("end", utterance)
+
+
+class AgentPipeline:
+    def __init__(self, settings: Settings, asr, llm, tts, store=None, runtime=None, runtime_defaults=None):
+        self.settings = settings
+        self.asr = asr
+        self.llm = llm
+        self.tts = tts
+        self.store = store
+        self.runtime = runtime
+        self.runtime_defaults = runtime_defaults
+
+    def new_vad(self) -> EnergyVAD:
+        return EnergyVAD(self.settings)
+
+
+@dataclass
+class ConnectionSession:
+    websocket: object
+    pipeline: AgentPipeline
+    device_id: str = "unknown"
+    vad: object = None
+    history: list[dict] = field(default_factory=list)
+    sequence: int = 0
+    _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _tts_task: asyncio.Task | None = None
+    _process_task: asyncio.Task | None = None
+    _closed: bool = False
+    _session_row: int | None = None
+
+    def __post_init__(self):
+        if self.vad is None:
+            self.vad = self.pipeline.new_vad()
+        self.history = [
+            {"role": "system", "content": self.pipeline.settings.system_prompt}
+        ]
+
+    async def run(self) -> None:
+        from . import protocol
+
+        settings = self.pipeline.settings
+        if self.pipeline.store is not None:
+            try:
+                self._session_row = self.pipeline.store.start(self.device_id)
+            except Exception:
+                logger.exception("failed to record session start")
+
+        try:
+            first = await self.websocket.receive_text()
+            hello = protocol.parse_hello(first)
+            logger.info(
+                "device hello: format=%s rate=%s channels=%s frame=%sms",
+                hello.encoding,
+                hello.sample_rate,
+                hello.channels,
+                hello.frame_duration,
+            )
+            if hello.sample_rate != settings.sample_rate or hello.frame_duration != settings.frame_ms:
+                logger.warning(
+                    "device audio is %s Hz/%s ms, server expects %s Hz/%s ms",
+                    hello.sample_rate,
+                    hello.frame_duration,
+                    settings.sample_rate,
+                    settings.frame_ms,
+                )
+            await self.send_text(protocol.hello_response())
+
+            if settings.send_greeting and settings.greeting_text:
+                self._tts_task = asyncio.create_task(
+                    self.speak(settings.greeting_text, add_to_history=False)
+                )
+
+            while not self._closed:
+                message = await self.websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                if message.get("bytes") is not None:
+                    await self.on_audio(message["bytes"])
+                elif message.get("text") is not None:
+                    await self.on_text(message["text"])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("websocket session error")
+        finally:
+            self._closed = True
+            await self.cancel_tasks()
+            if self.pipeline.store is not None and self._session_row is not None:
+                try:
+                    self.pipeline.store.end(self._session_row)
+                except Exception:
+                    logger.exception("failed to record session end")
+
+    async def send_text(self, text: str) -> None:
+        async with self._send_lock:
+            await self.websocket.send_text(text)
+
+    async def send_bytes(self, data: bytes) -> None:
+        async with self._send_lock:
+            await self.websocket.send_bytes(data)
+
+    async def send_pcm(self, pcm: bytes) -> None:
+        """Stream PCM to the device without starving its 20 ms playback timer.
+
+        The device already buffers audio and plays it from its own 20 ms timer,
+        so the server only has to keep a few hundred milliseconds queued.  A
+        fixed ``sleep(0.02)`` per frame does *not* work on Windows: the default
+        timer granularity is 15.6 ms, so a 20 ms sleep really takes ~31 ms and
+        playback runs at ~0.65x with a gap after every frame.
+
+        Instead, send a pre-roll, then refill in bursts whenever the estimated
+        device buffer drops below a low-water mark.  The estimate is
+        ``audio sent - wall time since the first frame``; it naturally tracks
+        the device's consumption and tolerates jitter and clock drift.
+        """
+        settings = self.pipeline.settings
+        frames = list(chunk_pcm(pcm, FRAME_BYTES))
+        if not frames:
+            return
+
+        frame_ms = settings.frame_ms
+        pre_roll = max(1, settings.tts_prebuffer_ms // frame_ms)
+        pre_roll = min(pre_roll, len(frames))
+        burst = max(1, settings.tts_burst_ms // frame_ms)
+        tick = settings.tts_send_tick_ms / 1000.0
+
+        async def send_slice(start: int, end: int) -> None:
+            for chunk in frames[start:end]:
+                if self._closed:
+                    return
+                self.sequence = (self.sequence + 1) & 0xFFFF
+                await self.send_bytes(pack_frame(chunk, self.sequence))
+
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        await send_slice(0, pre_roll)
+        sent_ms = pre_roll * frame_ms
+        index = pre_roll
+
+        while index < len(frames):
+            if self._closed:
+                return
+            buffered_ms = sent_ms - (loop.time() - started) * 1000.0
+            if buffered_ms <= settings.tts_buffer_low_ms:
+                end = min(index + burst, len(frames))
+                await send_slice(index, end)
+                sent_ms += (end - index) * frame_ms
+                index = end
+            else:
+                await asyncio.sleep(tick)
+
+    async def on_text(self, text: str) -> None:
+        import json
+
+        try:
+            root = json.loads(text)
+        except json.JSONDecodeError:
+            logger.warning("ignoring non-JSON text message")
+            return
+        msg_type = root.get("type")
+        if msg_type == "hello":
+            await self.send_text(hello_response())
+        elif msg_type in {"input_audio_buffer.commit", "input_audio_buffer.clear"}:
+            # The PSRAM build uses cloud VAD and usually doesn't send these;
+            # acknowledge them for the NOPSRAM variant.
+            if msg_type.endswith("commit"):
+                await self.send_text(
+                    json.dumps({"type": "input_audio_buffer.committed"})
+                )
+        elif msg_type == "response.create":
+            await self.send_text(json.dumps({"type": "response.created"}))
+        elif msg_type == "agent.config":
+            await self.apply_agent_config(root.get("config"))
+        elif msg_type == "interrupt":
+            await self.barge_in()
+        elif msg_type == "ping":
+            await self.send_text(json.dumps({"type": "pong"}))
+
+    async def apply_agent_config(self, config) -> None:
+        """Apply the sound/persona settings sent by the device at wake-up.
+
+        The device web UI is the primary place to edit these values; the
+        service persists them so a later restart keeps the same defaults.
+        """
+        if not isinstance(config, dict):
+            logger.warning("ignoring agent.config without an object")
+            return
+        runtime = self.pipeline.runtime
+        if runtime is None:
+            logger.warning("agent.config received but runtime store is disabled")
+            return
+        try:
+            updated = runtime.update(
+                self.pipeline.settings,
+                config,
+                defaults=self.pipeline.runtime_defaults,
+            )
+        except (RuntimeSettingsError, OSError):
+            logger.exception("invalid agent.config from device")
+            return
+
+        if self.history:
+            self.history[0]["content"] = updated["system_prompt"]
+        logger.info(
+            "device agent config applied: voice=%s rate=%s volume=%s thinking=%s model=%s",
+            updated["voice"],
+            updated["speech_rate"],
+            updated["volume"],
+            updated["thinking"],
+            updated["llm_model"],
+        )
+
+    async def on_audio(self, data: bytes) -> None:
+        from . import protocol
+
+        try:
+            frames = protocol.unpack_frames(data)
+        except protocol.ProtocolError as exc:
+            logger.warning("bad audio frame: %s", exc)
+            return
+
+        for frame in frames:
+            result = self.vad.process(frame.payload)
+            if result.event == "start":
+                await self.barge_in()
+            elif result.event == "end" and result.utterance:
+                if self._process_task and not self._process_task.done():
+                    logger.info("previous utterance still processing, dropping new one")
+                    continue
+                self._process_task = asyncio.create_task(
+                    self.process_utterance(result.utterance)
+                )
+
+    async def process_utterance(self, pcm: bytes) -> None:
+        settings = self.pipeline.settings
+        try:
+            text = await self.pipeline.asr.transcribe(pcm)
+        except Exception:
+            logger.exception("ASR failed")
+            await self.send_text(reply_text("抱歉，我刚才没听清。"))
+            return
+
+        if not text:
+            logger.info("ASR returned empty text")
+            return
+
+        logger.info("user: %s", text)
+        await self.send_text(request_text(text))
+        if self.pipeline.store is not None and self._session_row is not None:
+            try:
+                self.pipeline.store.turn(self._session_row, text)
+            except Exception:
+                logger.exception("failed to record turn")
+
+        self.history.append({"role": "user", "content": text})
+        if len(self.history) > 1 + settings.max_history * 2:
+            self.history = [self.history[0]] + self.history[-(settings.max_history * 2):]
+
+        # Pick up persona changes from the admin page without reconnecting.
+        if self.history:
+            self.history[0]["content"] = settings.system_prompt
+
+        try:
+            reply = await self.pipeline.llm.chat(self.history)
+        except Exception:
+            logger.exception("LLM failed")
+            reply = "抱歉，我刚才走神了，可以再说一遍吗？"
+
+        logger.info("assistant: %s", reply)
+        self.history.append({"role": "assistant", "content": reply})
+
+        # Run TTS as a cancellable task so a new speech start can barge in.
+        self._tts_task = asyncio.create_task(self.speak(reply))
+        try:
+            await self._tts_task
+        except asyncio.CancelledError:
+            return
+        finally:
+            self._tts_task = None
+
+    async def speak(self, text: str, add_to_history: bool = True) -> None:
+        try:
+            pcm = await self.pipeline.tts.synthesize(text)
+        except Exception:
+            logger.exception("TTS failed")
+            return
+
+        if not pcm:
+            return
+        await self.send_text(reply_text(text))
+        await self.send_pcm(pcm)
+        await self.send_text(response_audio_done())
+
+    async def barge_in(self) -> None:
+        if self._tts_task and not self._tts_task.done():
+            logger.info("barge-in: cancel current TTS")
+            self._tts_task.cancel()
+            self._tts_task = None
+
+    async def cancel_tasks(self) -> None:
+        for task in (self._tts_task, self._process_task):
+            if task and not task.done():
+                task.cancel()
+        for task in (self._tts_task, self._process_task):
+            if task:
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass

@@ -1,6 +1,6 @@
 # YeeBKChipAI · BK7258 AI 玩具固件
 
-基于 **BEKEN BK7258** AI 玩具开发板（V1.0）与 **Armino SDK**（`bk_aidk`，`ai_release/v2.0.1.8`）的定制固件，集成 Agora ConvoAI 语音助手、Wanson 离线语音唤醒、双屏天气/农历界面、局域网 HTTP 配置服务和 HTTP OTA。
+基于 **BEKEN BK7258** AI 玩具开发板（V1.0）与 **Armino SDK**（`bk_aidk`，`ai_release/v2.0.1.8`）的定制固件，集成自研 Beken WebSocket 语音助手（阿里云 ASR/TTS + 通义千问/DeepSeek，音色/语速/人设/思考模式可在板子网页调整）、Wanson 离线语音唤醒、双屏天气/农历界面、局域网 HTTP 配置服务和 HTTP OTA。
 
 ---
 
@@ -23,13 +23,15 @@
 
 - **语音唤醒**：Wanson ASR，唤醒词 **“小艾小艾”**，关闭词 **“再见再见”**（兼容“再见/拜拜”类识别变体）；识别结果经 CPU2 → CPU1 → App 启动/停止 AI 会话。
 - **语音显示天气**：说 **“回家模式”** 即可调出天气/时间/日历双屏页面（离线 ASR 词表固定，暂不支持“屏幕显示”四个字，需重做华镇模型）。
-- **AI 语音助手**：Agora ConvoAI，唤醒后连接 Agent 服务；Agent 地址 / Token / 启动参数可在网页配置。
+- **AI 语音助手（自研）**：Beken WebSocket PCM → 自研 Python Agent（阿里云 ASR/TTS + 通义千问/DeepSeek），不再依赖 Agora ConvoAI；Agent 地址 / Token 可在网页配置。
+- **语音设置统一到板子后台**：音色（18 种）、语速、音量、人设、模型、思考模式都在板子网页“AI / 大模型配置”里调；保存到 easyflash，唤醒时通过 `agent.config` 同步给 Agent 服务端，服务端 `/admin` 仅保留试听/调试。
+- **可部署 Agent 服务**：`agent_server/` 提供 Python/FastAPI + WebSocket 实现，直接处理固件 `bk_wss` 的 PCM 16k/20ms，跑 VAD → 阿里云一句话识别 → LLM → 阿里云 TTS；详见 `agent_server/README.md`。
 - **中文提示音**：16 kHz 单声道 16-bit WAV，微软 Huihui TTS，存放于 SD NAND 根目录。
 - **双屏界面**：
   - 左屏：城市、天气图标、天气文字、`最低℃至最高℃`、湿度；
   - 右屏：时钟（冒号闪烁）、日期、星期、农历。
   - 开机联网自动显示；天气每 30 分钟静默刷新，AI/动画占用屏幕时不抢占。
-- **HTTP 配置服务**（端口 80）：状态、Wi-Fi、音量、OTA、重启、访问令牌、AI 配置、屏幕文字、天气/城市、指示灯、文件写入。
+- **HTTP 配置服务**（端口 80）：状态、Wi-Fi、音量、OTA、重启、访问令牌、AI 配置（音色/语速/音量/人设/模型/思考）、屏幕文字、天气/城市、指示灯、文件写入。
 - **摄像头预览**（端口 8081）：`/snapshot` JPEG、`/stream` MJPEG（640×480，约 5 fps），与 Agora 共享摄像头。
 - **取消 3 分钟待机深睡**：空闲不再进入深度睡眠，网络错误/配网的 5 分钟倒计时保留。
 - **音量默认 10/10**，保存于工厂配置，OTA 后保留。
@@ -46,6 +48,7 @@
 | `bk_aidk/projects/common_components/` | 公共组件（ASR、双屏 UI、天气、HTTP、提示音资源等） |
 | `bk_aidk/projects_vendor/` | SDK 原厂 `projects` 备份 —— 不要删 |
 | `bk_aidk/build/beken_genie/` | 构建输出，OTA 包为 `bk7258/encrypt/app_pack.rbl` |
+| `agent_server/` | 自研 WebSocket Agent（FastAPI + 阿里云 ASR/TTS + LLM；见该目录 README） |
 | `tools/bkfil/` | BKFIL 烧录工具（`bk_loader.exe`，GUI） |
 | `downloads/` | 安装包与工具压缩包 —— 不要删 |
 | `fw_backup_20261207/` | 2026-12-04 固件分区备份（`app*.bin`、`app_pack.rbl`） |
@@ -108,28 +111,30 @@ make bk7258     PROJECT=beken_genie -j8
 
 ```powershell
 # PC 上启动 HTTP 服务（encrypt 目录）
-D:\Python313\python.exe -m http.server 8000 --bind 0.0.0.0 `
+D:\Python313\python.exe -m http.server 9000 --bind 0.0.0.0 `
   --directory "E:\MyProjects\YeeBKChipAI\bk_aidk\build\beken_genie\bk7258\encrypt"
 ```
 
 串口（`COM9`，115200）发送：
 
 ```text
-http_ota http://<PC局域网IP>:8000/app_pack.rbl
+http_ota http://<PC局域网IP>:9000/app_pack.rbl
 ```
 
 **方式 B：HTTP API**（无需串口）
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://<板子IP>/api/ota `
-  -ContentType 'application/json' -Body '{"url":"http://<PC局域网IP>:8000/app_pack.rbl"}'
+  -ContentType 'application/json' -Body '{"url":"http://<PC局域网IP>:9000/app_pack.rbl"}'
 ```
 
 看到 `OTA ... (100.00%)`、`ota_success.` 后设备自动重启。Wi-Fi、音量、AI 配置等保存在工厂配置 / easyflash 中，OTA 会保留。
 
 > `fw_build` 取自 `http_config_server.c` 的 `__DATE__/__TIME__`，增量编译未重编该文件时不会变化，**不能单独作为 OTA 版本判据**。
 >
-> OTA 服务用完请及时关闭，不要长期开着。Windows 防火墙需放行 Python 或 TCP 8000。
+> OTA 服务用完请及时关闭，不要长期开着。Windows 防火墙需放行 Python 或 TCP 9000。
+>
+> Windows 可能保留 8000 端口（`WinError 10013`）。如果 `http.server` 启动失败，改用 9000 等未被排除的端口，并同步修改 OTA URL；可用 `netsh interface ipv4 show excludedportrange protocol=tcp` 查看排除范围。
 
 ### 4. BKFIL 烧录（备用）
 
@@ -161,7 +166,7 @@ Invoke-RestMethod -Method Post -Uri http://<板子IP>/api/ota `
 | POST | `/api/ota` | HTTP OTA |
 | POST | `/api/reboot` | 重启 |
 | POST | `/api/token` | 设置 / 清除访问令牌 |
-| GET/POST | `/api/ai/config` | Agent 地址、Token、启动参数 |
+| GET/POST | `/api/ai/config` | Agent 地址、Token、语音配置（音色/语速/音量/人设/模型/思考） |
 | POST | `/api/ai/test` | 测试 Agent 服务与 Token |
 | POST | `/api/ai/stop` | 停止当前 AI 会话 |
 | GET/POST | `/api/display/text` | 双屏文字 |
@@ -173,6 +178,21 @@ Invoke-RestMethod -Method Post -Uri http://<板子IP>/api/ota `
 - 默认无认证；设置令牌后所有 `/api/*`（`/api/ping` 除外）需带 `X-Auth-Token`。
 - 8081 端口因 `<img>` 无法带自定义头，使用 `?token=xxx`。
 - 服务为单任务、明文 HTTP，仅建议在可信局域网使用。
+
+### 语音设置（板子后台）
+
+板子网页 `http://<板子IP>/` 的“AI / 大模型配置”现在可以直接调：
+
+- 音色：18 种阿里云普通话 / 童声 / 男声；
+- 语速：`-500` 到 `500`，约 `0.5x` 到 `2x`；
+- 音量：`0` 到 `100`；
+- 人设：系统提示词，建议不超过 240 个汉字（easyflash 参数区约 1023 字节）；
+- 模型：例如 `deepseek-flash`；
+- 思考模式：默认关闭，降低首句延迟。
+
+保存后存在 easyflash 的 `d_ai_agent_params`，唤醒连上 WebSocket 后作为 `agent.config` 发给 Agent 服务端，服务端写入 `data/agent_settings.json`。保存后**下次唤醒**生效。
+
+服务端另保留 `/admin` 页面用于试听音色和调试，用 `agent_server/.env` 的 `ADMIN_TOKEN` 登录；日常不需要打开。
 
 ---
 
@@ -190,7 +210,7 @@ Invoke-RestMethod -Method Post -Uri http://<板子IP>/api/ota `
 
 - **唤醒词链路**：`bk7258_cp1/config` 和 `bk7258_cp2/config` 都必须有 `CONFIG_AI_ASR_MODE_CPU2=y`，且 `app_event_asr_evt_callback()` 不能提前 `return`，否则唤醒词无效或无响应。关闭词匹配包含“再见/拜拜”的识别结果（ASR 可能返回“再见拜拜了”“拜拜再见”等变体）；CPU2 的 ASR 日志不走主串口，验证看 `app_evt:...:asr event callback: 1`。
 - **提示音 WAV**：必须是标准 44 字节头（`fmt` 块 16 字节）；带 18 字节 `fmt`（cbSize）的文件会报 `check wav head fail`。文件需放在 SD NAND 根目录，可用 `/api/fs/fetch` 写入。
-- **AI 会话**：唤醒后是否能对话取决于 `server_url` + Token 是否正确、Agent 服务是否可达；配置错误时串口会打印 `convoai_request_token invalid` / `convoai get configs failed`。
+- **AI 会话**：唤醒后 `beken_auto_run()` 连接由 `d_ai_server_url` 推导的 `ws(s)://.../ws?token=...`；检查设备网页 Agent 地址/Token、服务端 WebSocket 是否可达、`DEVICE_TOKENS` 是否一致。板子网页保存的语音设置会在唤醒时以 `agent.config` 发给服务端，服务端日志出现 `device agent config applied` 表示同步成功。旧的 `convoai_*` 日志不再适用于新链路；服务端见 `agent_server/README.md`。
 - **待机**：3 分钟待机深睡已取消；网络错误/配网的 5 分钟倒计时仍保留。
 - **摄像头**：与 Agora 视频共享，AI 优先；预览被占用时返回 503。
 - **指示灯**：GPIO40 红 / GPIO41 绿可软件控制；充电口旁的充电灯由 ETA3422 硬件驱动，软件无法控制。
@@ -205,6 +225,8 @@ Invoke-RestMethod -Method Post -Uri http://<板子IP>/api/ota `
 | `AGENTS.md` | 代理工作规则、构建/OTA 细节、当前固件修改与已知问题 |
 | `DEVELOPMENT_ENV.md` | Windows 开发环境、构建、Windows 适配补丁 |
 | `HTTP_CONFIG_SERVER.md` | HTTP 页面功能、API、摄像头、AI 配置、验证记录 |
+| `agent_server/README.md` | Agent 服务部署、WebSocket 协议、`/admin` 后台与故障排查 |
+| `SELF_HOSTED_AGENT.md` | 自研 Agent 架构、固件补丁与选型 |
 | `BK7258_AI玩具开发板_开发技术文档.md` | 开发板原始硬件资料 |
 | `开发问题总结.md` | 开发过程中的问题与处理记录 |
 

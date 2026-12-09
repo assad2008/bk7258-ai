@@ -58,6 +58,9 @@
 #include "http_config_server.h"
 #include "agora_convoai_iot.h"
 #include "agora_config.h"
+#if CONFIG_BK_WSS_TRANS
+#include "bk_wss.h"
+#endif
 #if defined(CONFIG_LED_BLINK) && CONFIG_LED_BLINK
 #include "led_blink.h"
 #endif
@@ -491,7 +494,11 @@ static void handle_ai_test(int fd)
 
 static void handle_ai_stop(int fd)
 {
+#if CONFIG_BK_WSS_TRANS
+    beken_rtc_stop();
+#else
     agora_convoai_engine_stop();
+#endif
     send_json_msg(fd, 200, true, "AI 会话已停止");
 }
 

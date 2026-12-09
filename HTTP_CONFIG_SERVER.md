@@ -36,7 +36,7 @@ http://<板子IP>/
   运行时长 / 固件 / OTA 状态、内部内存与 PSRAM 占用条、音量滑块（松手即保存）、
   板载红/绿指示灯开关（可恢复自动状态指示）
 - **摄像头**：实时画面 / 拍一张 / 停止 / 新窗口打开
-- **AI 助手**：Agent 地址、设备 Token、启动参数 JSON、保存 / 测试连接 / 停止会话
+- **AI 助手**：Agent 地址、设备 Token、音色 / 语速 / 音量 / 人设 / 模型 / 思考模式、保存 / 测试连接 / 停止会话
 - **屏幕显示**：双屏文字（预设词条 + 自定义输入 + 回车发送）、天气 / 农历卡片与城市设置
 - **网络**：Wi-Fi 设置（含密码显隐）+ 当前网络详情（IP / 掩码 / 网关 / DNS / 信道 / RSSI）
 - **系统**：OTA 升级、访问令牌、重启设备、接口一览
@@ -70,8 +70,8 @@ http://<板子IP>/
 | POST | `/api/token` | `{"token":"..."}`，空字符串表示清除 |
 | GET | `/api/camera/status` | 摄像头是否可用、预览/Agora 视频占用状态 |
 | POST | `/api/camera/stop` | 停止当前摄像头预览 |
-| GET | `/api/ai/config` | 读取 Agent 地址、Token 是否已设置、Agent 启动参数 |
-| POST | `/api/ai/config` | 修改 Agent 地址/Token/Agent 启动参数 |
+| GET | `/api/ai/config` | 读取 Agent 地址、Token 是否已设置、语音配置（音色/语速/音量/人设/模型/思考） |
+| POST | `/api/ai/config` | 修改 Agent 地址/Token/语音配置；语音配置存 `d_ai_agent_params`，唤醒时作为 `agent.config` 发给 Agent 服务端 |
 | POST | `/api/ai/test` | 请求 `/device` 测试 Agent 服务和 Token |
 | POST | `/api/ai/stop` | 停止当前 AI 会话 |
 | GET | `/api/display/text` | 双屏显示“你好” |

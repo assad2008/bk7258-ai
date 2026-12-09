@@ -31,6 +31,7 @@
 #include "video_engine.h"
 #include "bk_wss.h"
 #include "app_main.h"
+#include "bk_ef.h"
 
 
 #define TAG "WS_MAIN"
@@ -38,6 +39,11 @@
 #define LOGE(...) BK_LOGE(TAG, ##__VA_ARGS__)
 #define LOGW(...) BK_LOGW(TAG, ##__VA_ARGS__)
 #define LOGD(...) BK_LOGD(TAG, ##__VA_ARGS__)
+
+#define AI_AGENT_PARAMS_KEY "d_ai_agent_params"
+#define AI_AGENT_PARAMS_MAX 1024
+
+static void __send_agent_config(transport client);
 
 #if CONFIG_DEBUG_DUMP
 #include "debug_dump.h"
@@ -272,7 +278,13 @@ void rtc_websocket_msg_handle(char *json_text, unsigned int size)
 			network_reconnect_stop_timeout_check();
 			app_event_send_msg(APP_EVT_AGENT_JOINED, 0);
 			smart_config_running = false;
-			__get_beken_rtc()->disconnecting_state = 0;
+			rtc_session *sess = __get_beken_rtc();
+			if (sess) {
+				sess->disconnecting_state = 0;
+				if (sess->bk_rtc_client) {
+					__send_agent_config(sess->bk_rtc_client);
+				}
+			}
 #if CONFIG_BK_WSS_TRANS_NOPSRAM
             websocket_event_send_msg(WSS_EVT_SERVER_HELLO, 0);
 #endif
@@ -350,6 +362,112 @@ void rtc_websocket_event_handler(void* event_handler_arg, char *event_base, int3
 	}
 }
 
+static void __send_agent_config(transport client)
+{
+    static char params[AI_AGENT_PARAMS_MAX];
+    char *msg;
+    int n;
+    int m;
+
+    if (!client) {
+        return;
+    }
+    memset(params, 0, sizeof(params));
+    n = bk_get_env_enhance(AI_AGENT_PARAMS_KEY, params, sizeof(params) - 1);
+    if (n <= 0 || params[0] != '{') {
+        LOGI("no agent config\r\n");
+        return;
+    }
+    params[sizeof(params) - 1] = 0;
+    n = (int)strlen(params);
+    msg = (char *)os_zalloc(n + 48);
+    if (!msg) {
+        LOGE("alloc agent config msg fail\r\n");
+        return;
+    }
+    m = snprintf(msg, n + 48, "{\"type\":\"agent.config\",\"config\":%s}", params);
+    LOGI("send agent config: %d bytes\r\n", m);
+    websocket_client_send_text(client, msg, m, 10 * 1000);
+    os_free(msg);
+}
+
+#define AI_SERVER_URL_KEY "d_ai_server_url"
+#define AI_TOKEN_KEY      "d_ai_token_id"
+
+static char s_agent_ws_uri[2048];
+
+static void __url_encode(const char *src, char *dst, size_t dst_size)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t out = 0;
+
+    if (!src || !dst || dst_size == 0) {
+        return;
+    }
+    while (*src && out + 4 < dst_size) {
+        unsigned char c = (unsigned char)*src++;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            dst[out++] = (char)c;
+        } else {
+            dst[out++] = '%';
+            dst[out++] = hex[c >> 4];
+            dst[out++] = hex[c & 0x0f];
+        }
+    }
+    dst[out] = '\0';
+}
+
+static void __build_agent_ws_uri(void)
+{
+    static char url[256];
+    static char token[512];
+    static char encoded[1600];
+    const char *scheme = "ws://";
+    const char *host;
+    size_t len;
+    int n;
+
+    memset(url, 0, sizeof(url));
+    memset(token, 0, sizeof(token));
+    memset(encoded, 0, sizeof(encoded));
+
+    n = bk_get_env_enhance(AI_SERVER_URL_KEY, url, sizeof(url) - 1);
+    if (n <= 0 || url[0] == '\0') {
+        snprintf(s_agent_ws_uri, sizeof(s_agent_ws_uri), "%s", CONFIG_AGENT_WSS_URL);
+        return;
+    }
+    url[sizeof(url) - 1] = '\0';
+
+    host = url;
+    if (strncmp(host, "https://", 8) == 0) {
+        scheme = "wss://";
+        host += 8;
+    } else if (strncmp(host, "http://", 7) == 0) {
+        host += 7;
+    }
+
+    len = strlen(host);
+    while (len > 0 && host[len - 1] == '/') {
+        len--;
+    }
+
+    snprintf(s_agent_ws_uri, sizeof(s_agent_ws_uri), "%s%.*s%s",
+             scheme, (int)len, host,
+             (len >= 3 && strncmp(host + len - 3, "/ws", 3) == 0) ? "" : "/ws");
+
+    n = bk_get_env_enhance(AI_TOKEN_KEY, token, sizeof(token) - 1);
+    if (n > 0 && token[0] != '\0') {
+        size_t used;
+        const char *sep = (strchr(host, '?') != NULL) ? "&" : "?";
+        __url_encode(token, encoded, sizeof(encoded));
+        used = strlen(s_agent_ws_uri);
+        snprintf(s_agent_ws_uri + used, sizeof(s_agent_ws_uri) - used,
+                 "%stoken=%s", sep, encoded);
+    }
+    LOGI("agent ws uri: %s\r\n", s_agent_ws_uri);
+}
+
 void beken_rtc_main(void)
 {
     bk_err_t ret = BK_OK;
@@ -367,7 +485,8 @@ void beken_rtc_main(void)
     }
 #endif
 	websocket_client_input_t websocket_cfg = {0};
-	websocket_cfg.uri = "wss://ai.aclsemi.com:9015";
+	__build_agent_ws_uri();
+	websocket_cfg.uri = s_agent_ws_uri;
 	websocket_cfg.ws_event_handler = rtc_websocket_event_handler;
 	audio_tras_register_tx_data_func(rtc_websocket_audio_send_data);
 	os_memcpy(&audio_info, &general_audio, sizeof(general_audio));
@@ -384,13 +503,19 @@ void beken_rtc_main(void)
     rtos_set_semaphore(&rtc_sem);
 
     /* wait until we join channel successfully */
+    int wait_ms = 0;
     while (!g_connected_flag)
     {
-        if (!rtc_runing)
+        if (!rtc_runing || wait_ms >= 15000)
         {
+            if (!g_connected_flag)
+            {
+                LOGE("beken rtc join timeout\r\n");
+            }
             goto exit;
         }
         rtos_delay_milliseconds(100);
+        wait_ms += 100;
     }
 
     LOGI("-----beken_rtc_join_channel success-----\r\n");

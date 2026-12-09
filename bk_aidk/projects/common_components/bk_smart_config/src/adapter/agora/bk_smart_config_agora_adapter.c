@@ -30,6 +30,9 @@
 #include "agora_config.h"
 #include "video_engine.h"
 #include "wifi_boarding_utils.h"
+#if CONFIG_BK_WSS_TRANS
+#include "bk_wss.h"
+#endif
 
 #define TAG "bk_sconf_agora"
 char *app_id_record = NULL;
@@ -356,5 +359,9 @@ void bk_sconf_trans_stop(void)
 #if (CONFIG_DUAL_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_FONT_DISPLAY)
     lvgl_app_deinit();
 #endif
+#if CONFIG_BK_WSS_TRANS
+    beken_rtc_stop();
+#else
     agora_convoai_engine_stop();
+#endif
 }

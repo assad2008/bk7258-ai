@@ -52,6 +52,15 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.db
+*.db-journal
+*.db-wal
+
+# ===== Gradle / 第三方构建缓存 =====
+**/.gradle/
 
 # ===== IDE / 编辑器 =====
 .vscode/
@@ -73,7 +82,13 @@ desktop.ini
 # ===== 敏感信息（不要提交）=====
 .env
 .env.*
+!agent_server/.env.example
 *.pem
 *.key
 *.p12
 *.pfx
+
+# ===== Agent 运行数据 =====
+/agent_server/data/
+/agent_server/received.wav
+/agent_server/reply.wav

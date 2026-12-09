@@ -20,6 +20,7 @@
 | `bk_aidk/projects/` | Agora 示例工程（`beken_genie` + `common_components`） |
 | `bk_aidk/projects_vendor/` | SDK 原厂 `projects` 备份 —— 不要删 |
 | `bk_aidk/build/beken_genie/` | 最终构建（`app_pack.rbl` 是 OTA 交付物） |
+| `agent_server/` | 自研 WebSocket Agent（FastAPI + 阿里云 ASR/TTS + LLM；见 `agent_server/README.md`） |
 | `tools/bkfil/` | BKFIL 烧录工具（`bk_loader.exe`，GUI） |
 | `downloads/` | Armino Bash 安装包、BKFIL 压缩包 —— 不要删 |
 | `armino_env.sh` | 构建环境入口（PATH、`WINPTY=1`、`TOOLCHAIN_DIR`） |
@@ -92,6 +93,11 @@ make bk7258 PROJECT=beken_genie -j8
    - `pack --prebuild` 生成头文件后把 `\r\r\n` 规范为 `\r\n`。
 7. `bk_idk/tools/env_tools/beken_utils/scripts/gen_partition.py`：
    两个 `open(..., 'w+')` 改为 `open(..., 'w+', newline='')`。
+8. `bk_idk/tools/build_tools/cmake/kconfig.cmake`：mconf 构建块前加
+   `if(EXISTS "${src_path}/Makefile")`；SDK 副本缺少 `tools/build_tools/kconfig`
+   C 源码时改为 `set(MCONF "echo")` 并 `LOGW`。否则每次 CMake 重配置都会因
+   `No download info given for 'mconf-armino'` 失败。正常编译用 Python confgen，
+   不依赖 mconf；此补丁仅让 `menuconfig` 变成空操作。
 
 ## 功能修改（当前固件）
 
@@ -110,7 +116,11 @@ make bk7258 PROJECT=beken_genie -j8
 - `projects/beken_genie/main/http_config_server.c`：内置 HTTP 配置服务（默认端口 80），页面 `/`，API `/api/status`、`/api/wifi`、`/api/volume`、`/api/ota`、`/api/reboot`、`/api/token`；令牌存工厂配置 `http_token`；可用 `CONFIG_HTTP_CONFIG_SERVER` 关闭。
 - `projects/beken_genie/main/http_camera.c`：摄像头预览（默认端口 8081），`/snapshot` JPEG、`/stream` MJPEG（640×480，约 5 fps）；与 Agora 视频共享摄像头，AI 优先；可用 `CONFIG_HTTP_CAMERA` 关闭。
 - `projects/beken_genie/main/http_config_server.c`：AI 配置页/API（`/api/ai/config`、`/api/ai/test`、`/api/ai/stop`）；Agent 地址、Token、启动参数存 easyflash（`d_ai_server_url`/`d_ai_token_id`/`d_ai_agent_params`）。
-- `projects/common_components/dual_screen_avi_play/`：LVGL 双屏文字/天气界面；左屏（画布 y=0..159）城市在顶部，下方为居中的“当前温度 + 天气图标 + 天气文字”一行（20 px 字体，避免超出 160 px），再下方为最低℃至最高℃和湿度；右屏（y=160..319）时钟/日期/星期/农历；新增 `lv_font_hello.c`、`lv_font_weather_20/24/48.c`、`lv_font_lunar_22.c`、`weather_icons.c`（56×56 天气图标）。`lv_font_weather_24.c` 的 `--symbols` 需包含 `至`（温度范围分隔符），否则会缺字。
+- `agent_server/`：自研 WebSocket Agent（FastAPI + WebSocket），直接处理固件 `bk_wss` 的 PCM 16k/20ms；流程为 VAD → 阿里云一句话识别 → 通义千问/DeepSeek → 阿里云 TTS（PCM 16k）→ 二进制帧回设备。设备网页“Agent 服务地址”填 HTTP(S) 基地址，固件自动推导 `ws(s)://.../ws?token=...`。部署、协议和固件补丁见 `agent_server/README.md`，总方案见 `SELF_HOSTED_AGENT.md`。
+- `agent_server` 语音设置：主入口是板子网页“AI / 大模型配置”（音色/语速/音量/人设/模型/思考），存 easyflash `d_ai_agent_params`；唤醒连上 WSS 后由 `bk_wss_main.c` 以 `agent.config` 文本发给服务端，服务端写入 `data/agent_settings.json`。服务端 `/admin` 保留试听/调试（`ADMIN_TOKEN`）。DeepSeek 默认关闭思考（`thinking: disabled`）。板子参数区约 1023 字节，人设建议 ≤240 汉字。
+- 自研 Agent 的固件开关：`projects/beken_genie/config/bk7258/config` 增加 `CONFIG_WEBSOCKET=y`、`CONFIG_WEBSOCKET_TLS=y`、`CONFIG_BK_WSS_TRANS=y`；`bk_wss_main.c` 从 `d_ai_server_url`/`d_ai_token_id` 生成 WebSocket URL；`app_event.c` 唤醒调用 `beken_auto_run()`、待机调用 `beken_rtc_stop()`；`bk_smart_config/CMakeLists.txt` 在 WSS 模式下排除 Agora 适配器，避免重复符号。
+- 自研 Agent 固件补丁重做清单（重新克隆 SDK 后）：`network_transfer/Kconfig` 增加 `AGENT_WSS_URL`；`bk_wss_main.c` 增加 URL 推导、15 秒连接超时、`bk_ef.h`；`bk_wss.h` 暴露 `beken_auto_run`/`beken_rtc_stop`；`bk_smart_config/CMakeLists.txt` 让 WSS/Agora 适配器二选一；`agora_rtc_main.c` 在 WSS 模式下把 `g_connected_flag` 改为 `static`；`http_config_server.c` 的 `/api/ai/stop` 切到 `beken_rtc_stop`。
+- `projects/common_components/dual_screen_avi_play/`：LVGL 双屏文字/天气界面；左屏（画布 y=0..159）城市在顶部，下方为居中的“当前温度 + 天气图标 + 天气文字”一行（20 px 字体，避免超出 160 px），再下方为最低℃至最高℃和湿度；右屏（y=160..319）时钟/日期/星期/农历；新增 `lv_font_hello.c`、`lv_font_weather_20/24/48.c`、`lv_font_lunar_22.c`、`weather_icons.c`（56×56 天气图标）。`lv_font_weather_24.c` 的 `--symbols` 需包含 `至`（温度范围分隔符），否则会缺字；`lv_font_lunar_22.c` 的 `--symbols` 需包含 `一`，否则“初一/十一/廿一/三十一”会缺“一”。
 - `projects/beken_genie/main/weather_app.c`：和风天气 v7 `weather/now`；设备端 Ed25519 JWT（内置 TweetNaCl）、SNTP 对时、gzip（miniz tinfl）；城市通过 `/api/weather/city` 查询并保存到 easyflash `w_city_id`/`w_city_name`（默认西安）。
 - 天气页自动刷新：首次显示后启动 `wx_tick` 线程，每分钟更新右屏时钟（`HH:MM`，冒号每 500 ms 切换一次实现每秒闪烁）并按本地时间重算日期/星期/农历；每 30 分钟静默刷新一次天气，AI 对话/动画占用屏幕时不抢占画面（显示关闭时仅更新状态）。左屏温度范围来自和风天气 `weather/3d` 的 `tempMin`/`tempMax`（显示为 `-7℃至0℃`），图标来自 `now.icon` / `iconDay`。
 - 开机联网自动显示：`weather_app_event_register()` 在 `app_main.c` 的 `app_event_init()` 之后注册，监听 `APP_EVT_RECONNECT_NETWORK_SUCCESS` / `APP_EVT_NETWORK_PROVISIONING_SUCCESS`；拿到 IP 后立即打开双屏并画出占位页（城市、`--`、`--:--`），随后 SNTP 对时和天气返回后原位刷新。首次开机只一次，Wi-Fi 重连只做静默刷新，不抢占 AI 画面。
@@ -123,19 +133,19 @@ make bk7258 PROJECT=beken_genie -j8
 1. PC 启动 HTTP 服务（`encrypt` 目录）：
 
 ```powershell
-D:\Python313\python.exe -m http.server 8000 --bind 0.0.0.0 `
+D:\Python313\python.exe -m http.server 9000 --bind 0.0.0.0 `
   --directory "E:\MyProjects\YeeBKChipAI\bk_aidk\build\beken_genie\bk7258\encrypt"
 ```
 
 2. 串口 `COM9` 发送：
 
 ```text
-http_ota http://192.168.10.55:8000/app_pack.rbl
+http_ota http://192.168.10.55:9000/app_pack.rbl
 ```
 
 3. 看到 `OTA ... (100.00%)`、`ota_success.`、`bk_reboot` 即成功；板子重启后自动回连 Wi-Fi，工厂配置会先 `save config to flash`，Wi-Fi/音量保留。
 
-若 Windows 防火墙拦截 8000 端口，需要管理员放行 Python 或 TCP 8000。
+若 Windows 防火墙拦截 9000 端口，需要管理员放行 Python 或 TCP 9000。若 8000 启动时报 `WinError 10013`，是端口被系统排除，改用 9000 等未排除端口。
 
 ## BKFIL 备用
 

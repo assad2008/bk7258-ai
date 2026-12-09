@@ -13,7 +13,7 @@ list(APPEND srcs
 )
 endif()
 
-if (CONFIG_BK_WSS_TRANS)
+if (CONFIG_BK_WSS_TRANS AND NOT CONFIG_AGORA_IOT_SDK)
 list(APPEND srcs
 	src/adapter/wss/bk_smart_config_wss_adapter.c
 )
