@@ -272,7 +272,11 @@ agent_server/
 │   ├── asr.py           阿里云 ISI 一句话识别
 │   ├── tts.py           阿里云 ISI 语音合成（PCM 16k）
 │   ├── nls_token.py     CreateToken + 缓存
-│   ├── llm.py           通义千问 / DeepSeek / Ollama（OpenAI 兼容）
+│   ├── llm.py           通义千问 / DeepSeek / Ollama（OpenAI 兼容 + tool loop）
+│   ├── tools.py         日期时间 / 农历 / 天气 / 联网搜索工具注册
+│   ├── lunar.py         公历转农历（lunardate）
+│   ├── weather.py       和风天气 / Open-Meteo 天气查询
+│   ├── web_search.py    DeepSeek Search API 联网搜索
 │   ├── settings.py
 │   └── store.py
 ├── scripts/fake_device.py   模拟固件，发 hello + PCM，收 TTS
@@ -317,6 +321,7 @@ HTTP `/device` 保留一个兼容响应，让设备网页“测试连接”不�
 | TTS | 阿里云 ISI 语音合成 PCM 16k | Azure TTS、Edge-TTS、Piper 本地 |
 
 - 当前落地：阿里云 ASR/TTS + 通义千问（或 DeepSeek），部署最轻。
+- 工具调用：服务端注册日期时间、农历、天气和 DeepSeek 联网搜索四个 function calling 工具。天气默认 Open-Meteo（免 Key），可配和风天气；搜索用 DeepSeek Search API。工具轮会增加一次或几次 LLM 请求，`AGENT_TOOL_MAX_ROUNDS` 控制上限。
 - 后台可调：板子网页“AI / 大模型配置”可改音色、语速、音量、人设、模型和思考模式；唤醒时通过 `agent.config` 同步到服务端。服务端 `/admin` 保留试听/调试。默认关闭模型思考，降低首句延迟。
 - 本地化：把 `asr.py`/`tts.py` 换成 faster-whisper/Piper 即可，`pipeline.py` 接口不变。
 
@@ -328,8 +333,9 @@ HTTP `/device` 保留一个兼容响应，让设备网页“测试连接”不�
 | VAD 断句 | 400–600 ms |
 | ASR | 0.5–2 s（阿里云短句） |
 | LLM 首 token | 0.3–1.5 s |
+| 工具调用 | 0.2–3 s（日期/农历/天气快，联网搜索慢） |
 | TTS 首帧 | 0.2–0.8 s |
-| 总计首响 | 1.5–4 s |
+| 总计首响 | 1.5–4 s（不调用工具）；调用联网搜索时约 3–7 s |
 
 如果要求 <1.5 s，需要流式 ASR + 流式 LLM + 流式 TTS，或使用更小的本地模型/GPU。
 

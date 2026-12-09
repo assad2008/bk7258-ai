@@ -12,6 +12,7 @@ Python Agent Server（本目录）
         │  VAD
         ├─ 阿里云一句话识别（ASR）
         ├─ 通义千问 / DeepSeek（LLM）
+        │     └─ 工具：日期时间 / 农历 / 天气 / DeepSeek 联网搜索
         └─ 阿里云语音合成（TTS，PCM 16k）
         │  WebSocket binary
         ▼
@@ -289,6 +290,46 @@ http://<服务器IP>:<端口>/admin
 `.env` 的初始值。`ADMIN_TOKEN` 为空时后台 API 会被禁用（403）。板子下一次唤醒时
 会用它自己的配置覆盖服务端设置。
 
+### 6.2 工具调用（日期 / 农历 / 天气 / 联网搜索）
+
+服务端注册了 4 个 function calling 工具，由模型根据用户问题决定是否调用：
+
+| 工具 | 作用 | 数据来源 |
+|------|------|----------|
+| `get_current_datetime` | 当前日期、时间、星期、时区 | 服务器时钟 + `AGENT_TIMEZONE` |
+| `get_lunar_date` | 公历转农历、干支生肖、传统节日 | `lunardate`（1900–2099） |
+| `get_weather` | 当前天气 + 未来 3 天预报 | 和风天气（配 Key 时）或 Open-Meteo（免 Key） |
+| `web_search` | 联网搜索实时信息 | DeepSeek Search API |
+
+说明：
+
+- `AGENT_TOOLS=1` 开启（默认），`AGENT_TOOLS=0` 关闭。
+- 一次用户语音可能需要多轮 LLM 请求（工具调用 + 最终回答）。
+  `AGENT_TOOL_MAX_ROUNDS=3` 控制最多请求几次，最后一轮会强制 `tool_choice=none`
+  直接回答，避免无限调用工具。
+- 天气默认使用 Open-Meteo，无需 Key。国内部署更稳可以在
+  [和风天气控制台](https://console.qweather.com/)创建 API KEY 凭据：
+  ```dotenv
+  QWEATHER_API_KEY=...
+  QWEATHER_API_HOST=devapi.qweather.com
+  ```
+  服务端用 `X-QW-Api-Key` 请求头认证；不要同时配置 JWT。和风天气失败时会自动
+  回退到 Open-Meteo。
+- 联网搜索使用 DeepSeek 官方 Search API
+  （`POST https://api.deepseek.com/v1/tools/search`）。`LLM_PROVIDER=deepseek`
+  时自动复用 `LLM_API_KEY`；如果 LLM 走代理或使用其他模型，单独配置：
+  ```dotenv
+  DEEPSEEK_SEARCH_API_KEY=sk-...
+  ```
+  DeepSeek Chat Completions 的内置 `deepseek_web_search` 服务端工具不能和普通
+  function 工具同时声明，所以这里用同一搜索引擎的独立 Search API 作为
+  `web_search` 工具，这样能和日期/农历/天气工具共存。没有可用 Key 时不会注册
+  `web_search`，但日期/农历/天气仍可用。
+- `AGENT_DEFAULT_CITY=西安`：用户只说“今天天气怎么样”时使用的默认城市。
+- 工具结果只用于生成本轮回答，不写入对话历史；历史里只保留用户原话和最终回复。
+- 验证：`GET http://127.0.0.1:8000/healthz`，`tools` 字段会显示是否启用、
+  `web_search` 是否配置以及天气来源（`qweather` / `open-meteo`）。
+
 ---
 
 ## 7. 部署
@@ -458,7 +499,8 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
    - `TTS ok ...`
 6. 设备应能听到回复；说“再见”“对话结束”或“不想对话”停止会话；
 7. 说完后 30 秒没有新对话，服务端日志出现 `conversation idle for 30.0 s, ending session`，设备屏幕回到天气/时钟页；
-8. 对话中说“屏幕显示”，服务端日志出现 `voice command: show weather/clock page`，设备立即显示天气/时钟并结束会话。
+8. 对话中说“屏幕显示”，服务端日志出现 `voice command: show weather/clock page`，设备立即显示天气/时钟并结束会话；
+9. 说“现在几点了”“今天农历几号”“西安天气怎么样”“搜一下今天的新闻”，服务端日志出现 `LLM tool call ...`，回复包含实时结果。
 
 ---
 
@@ -478,6 +520,17 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | `LLM_API_KEY` | 空 | 大模型 Key |
 | `LLM_MODEL` | `qwen-plus` | 模型名初始值，可在后台改 |
 | `LLM_THINKING` | 0 | 模型思考模式初始值，默认关闭；后台可改 |
+| `AGENT_TOOLS` | 1 | 是否启用日期/农历/天气/联网搜索工具 |
+| `AGENT_TIMEZONE` | `Asia/Shanghai` | 日期时间工具使用的时区 |
+| `AGENT_DEFAULT_CITY` | `西安` | 天气工具默认城市 |
+| `AGENT_TOOL_TIMEOUT` | 12 | 单个工具 HTTP 请求超时（秒） |
+| `AGENT_TOOL_MAX_ROUNDS` | 3 | 每轮用户语音最多几次 LLM 请求（工具轮 + 最终回答） |
+| `QWEATHER_API_KEY` | 空 | 和风天气 API KEY；为空用 Open-Meteo |
+| `QWEATHER_API_HOST` | `devapi.qweather.com` | 和风天气 API Host，可用专属 Host |
+| `WEB_SEARCH` | 1 | 是否启用 DeepSeek 联网搜索工具 |
+| `DEEPSEEK_SEARCH_API_KEY` | 空 | 独立搜索 Key；DeepSeek LLM 默认复用 `LLM_API_KEY` |
+| `DEEPSEEK_SEARCH_URL` | `https://api.deepseek.com/v1/tools/search` | DeepSeek Search API 地址 |
+| `WEB_SEARCH_TIMEOUT` | 12 | 联网搜索超时（秒） |
 | `AGENT_SYSTEM_PROMPT` | 内置 | 人设 |
 | `VAD_ENERGY_THRESHOLD` | 450 | 能量阈值，嘈杂环境调高 |
 | `VAD_END_MS` | 600 | 静音多久算说完 |
@@ -504,6 +557,9 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | TTS 返回 JSON | 看错误码；发音人/文本长度/TTS 权限 |
 | 设备播放卡顿 | 服务端是否保持约 300–500 ms 预缓冲（`TTS_PREBUFFER_MS`/`TTS_BUFFER_LOW_MS`）；网络抖动；降低 TTS 语速或换更短回复 |
 | 首响太慢 | 后台关闭模型思考；本地 ASR 换 small；LLM 换 qwen-turbo/DeepSeek；TTS 文本拆短 |
+| 天气查不到 | 服务端能否访问 Open-Meteo；城市名是否准确；配置了 `QWEATHER_API_KEY` 时检查 Key/API Host，失败会自动回退 |
+| 联网搜索返回 401/402/429 | DeepSeek Search API Key 无效、余额不足或请求过快；检查 `DEEPSEEK_SEARCH_API_KEY`，DeepSeek LLM 默认复用 `LLM_API_KEY` |
+| 工具调用很多、回复变慢 | 降低 `AGENT_TOOL_MAX_ROUNDS`；关闭思考模式；或设 `AGENT_TOOLS=0` 完全关闭工具 |
 | 后台打不开 / 401 / 403 | `/admin` 用服务器 IP:端口；Token 是 `.env` 的 `ADMIN_TOKEN`；为空时后台 API 禁用 |
 | 设备重复唤醒 | 固件 ASR 问题，不是本服务；检查唤醒词配置 |
 

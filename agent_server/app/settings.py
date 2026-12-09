@@ -97,6 +97,23 @@ class Settings:
     # 0 disables the server-side idle timer (the firmware still has a fallback).
     idle_timeout_s: float = 30.0
 
+    # Function-calling tools exposed to the LLM.
+    tools_enabled: bool = True
+    timezone: str = "Asia/Shanghai"
+    default_city: str = "西安"
+    tool_timeout: float = 12.0
+    tool_max_rounds: int = 3
+
+    # Weather: QWeather when a key is set, Open-Meteo otherwise.
+    qweather_api_key: str = ""
+    qweather_api_host: str = "devapi.qweather.com"
+
+    # DeepSeek Search API used by the web_search tool.
+    web_search_enabled: bool = True
+    web_search_url: str = "https://api.deepseek.com/v1/tools/search"
+    web_search_api_key: str = ""
+    web_search_timeout: float = 12.0
+
     # VAD / audio.
     vad_provider: str = "energy"  # energy | webrtcvad
     vad_energy_threshold: float = 450.0
@@ -154,6 +171,14 @@ class Settings:
             "openai": "gpt-4o-mini",
             "ollama": "qwen2.5:7b",
         }.get(provider, "qwen-plus")
+        llm_api_key = _env("LLM_API_KEY", _env("DASHSCOPE_API_KEY", ""))
+        # The standalone DeepSeek Search API uses the same key as the DeepSeek
+        # LLM.  When the LLM is proxied or another provider is used, a separate
+        # search key can be configured.
+        search_key = _env(
+            "DEEPSEEK_SEARCH_API_KEY",
+            llm_api_key if provider == "deepseek" else "",
+        )
 
         return cls(
             service_name=_env("SERVICE_NAME", "bk7258-wss-agent"),
@@ -186,7 +211,7 @@ class Settings:
             nls_timeout=_env_float("NLS_TIMEOUT", 20.0),
             llm_provider=provider,
             llm_base_url=_env("LLM_BASE_URL", default_llm_url),
-            llm_api_key=_env("LLM_API_KEY", _env("DASHSCOPE_API_KEY", "")),
+            llm_api_key=llm_api_key,
             llm_model=_env("LLM_MODEL", default_model),
             llm_temperature=_env_float("LLM_TEMPERATURE", 0.7),
             llm_max_tokens=_env_int("LLM_MAX_TOKENS", 200),
@@ -196,6 +221,19 @@ class Settings:
             max_history=_env_int("AGENT_MAX_HISTORY", 12),
             greeting_text=_env("AGENT_GREETING", "你好呀，我是小艾，很高兴见到你。"),
             idle_timeout_s=_env_float("AGENT_IDLE_TIMEOUT", 30.0),
+            tools_enabled=_env_bool("AGENT_TOOLS", True),
+            timezone=_env("AGENT_TIMEZONE", "Asia/Shanghai"),
+            default_city=_env("AGENT_DEFAULT_CITY", "西安"),
+            tool_timeout=_env_float("AGENT_TOOL_TIMEOUT", 12.0),
+            tool_max_rounds=_env_int("AGENT_TOOL_MAX_ROUNDS", 3),
+            qweather_api_key=_env("QWEATHER_API_KEY", ""),
+            qweather_api_host=_env("QWEATHER_API_HOST", "devapi.qweather.com"),
+            web_search_enabled=_env_bool("WEB_SEARCH", True),
+            web_search_url=_env(
+                "DEEPSEEK_SEARCH_URL", "https://api.deepseek.com/v1/tools/search"
+            ),
+            web_search_api_key=search_key,
+            web_search_timeout=_env_float("WEB_SEARCH_TIMEOUT", 12.0),
             vad_provider=_env("VAD_PROVIDER", "energy").lower(),
             vad_energy_threshold=_env_float("VAD_ENERGY_THRESHOLD", 450.0),
             vad_start_ms=_env_int("VAD_START_MS", 200),
@@ -223,6 +261,9 @@ class Settings:
         if self.llm_provider in {"ollama", "mock"}:
             return True
         return bool(self.llm_api_key)
+
+    def web_search_configured(self) -> bool:
+        return bool(self.web_search_enabled and self.web_search_api_key)
 
     def configured(self) -> bool:
         if self.mock_pipeline:

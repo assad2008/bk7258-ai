@@ -112,7 +112,17 @@ class EnergyVAD:
 
 
 class AgentPipeline:
-    def __init__(self, settings: Settings, asr, llm, tts, store=None, runtime=None, runtime_defaults=None):
+    def __init__(
+        self,
+        settings: Settings,
+        asr,
+        llm,
+        tts,
+        store=None,
+        runtime=None,
+        runtime_defaults=None,
+        tools=None,
+    ):
         self.settings = settings
         self.asr = asr
         self.llm = llm
@@ -120,6 +130,7 @@ class AgentPipeline:
         self.store = store
         self.runtime = runtime
         self.runtime_defaults = runtime_defaults
+        self.tools = tools
 
     def new_vad(self) -> EnergyVAD:
         return EnergyVAD(self.settings)
@@ -272,6 +283,13 @@ class ConnectionSession:
     def touch(self) -> None:
         """Mark the conversation as active (new utterance / reply)."""
         self._last_activity = time.monotonic()
+
+    async def ping_activity(self) -> None:
+        """Reset the firmware's local idle fallback while a tool is running."""
+        try:
+            await self.send_text(agent_activity())
+        except Exception:
+            logger.exception("failed to send activity ping")
 
     async def idle_watch(self) -> None:
         """End the conversation after ``idle_timeout_s`` seconds of silence."""
@@ -464,14 +482,45 @@ class ConnectionSession:
             if self.history:
                 self.history[0]["content"] = settings.system_prompt
 
+            tools = self.pipeline.tools
+            tool_specs = tools.specs() if tools is not None else []
+            messages = self.history
+            if tool_specs:
+                # The date in the hint is rebuilt every turn so answers and
+                # searches stay correct across midnight; it is not persisted.
+                messages = [
+                    {
+                        "role": "system",
+                        "content": f"{self.history[0]['content']}\n{tools.system_hint()}",
+                    },
+                    *self.history[1:],
+                ]
+
+            reasoning: str | None = None
             try:
-                reply = await self.pipeline.llm.chat(self.history)
+                if tool_specs:
+                    answer = await self.pipeline.llm.chat_with_tools(
+                        messages,
+                        tool_specs,
+                        tools.execute,
+                        activity_callback=self.ping_activity,
+                    )
+                    reply = answer.text
+                    reasoning = answer.reasoning_content
+                else:
+                    reply = await self.pipeline.llm.chat(messages)
             except Exception:
                 logger.exception("LLM failed")
                 reply = "抱歉，我刚才走神了，可以再说一遍吗？"
+                reasoning = None
 
             logger.info("assistant: %s", reply)
-            self.history.append({"role": "assistant", "content": reply})
+            assistant_message: dict = {"role": "assistant", "content": reply}
+            if tool_specs and reasoning:
+                # DeepSeek/Qwen with tools require the previous turn's reasoning
+                # content to be passed back on later requests.
+                assistant_message["reasoning_content"] = reasoning
+            self.history.append(assistant_message)
 
             # Run TTS as a cancellable task so a new speech start can barge in.
             self._tts_task = asyncio.create_task(self.speak(reply))

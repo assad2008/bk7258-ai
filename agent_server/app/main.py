@@ -24,11 +24,12 @@ from .runtime_settings import (
 )
 from .settings import Settings
 from .store import SessionStore
+from .tools import ToolRegistry
 from .tts import AlibabaTTS, MockTTS, TTSError
 
 logger = logging.getLogger(__name__)
 
-SERVICE_VERSION = "1.2.0"
+SERVICE_VERSION = "1.3.0"
 
 
 def _now_iso() -> str:
@@ -103,6 +104,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 llm = OpenAICompatibleLLM(settings)
 
+        tools = None
+        if (
+            settings.tools_enabled
+            and not settings.mock_pipeline
+            and settings.llm_provider != "mock"
+        ):
+            tools = ToolRegistry(settings)
+            logger.info(
+                "agent tools enabled: %s",
+                ", ".join(spec["function"]["name"] for spec in tools.specs()),
+            )
+
         app.state.settings = settings
         app.state.store = store
         app.state.pipeline = AgentPipeline(
@@ -113,6 +126,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             store,
             runtime=runtime,
             runtime_defaults=app.state.runtime_defaults,
+            tools=tools,
         )
         app.state.active_sessions = 0
 
@@ -124,7 +138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         logger.info(
             "wss agent started: mock=%s nls_region=%s llm=%s/%s thinking=%s "
-            "voice=%s rate=%s volume=%s",
+            "voice=%s rate=%s volume=%s tools=%s",
             settings.mock_pipeline,
             settings.nls_region,
             settings.llm_provider,
@@ -133,10 +147,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.nls_tts_voice,
             settings.nls_tts_speed,
             settings.nls_tts_volume,
+            bool(tools),
         )
         try:
             yield
         finally:
+            if tools is not None:
+                await tools.aclose()
             await asr.aclose()
             await tts.aclose()
             await llm.aclose()
@@ -220,6 +237,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "volume": settings.nls_tts_volume,
                 "thinking": settings.llm_thinking,
                 "model": settings.llm_model,
+            },
+            "tools": {
+                "enabled": bool(getattr(app.state.pipeline, "tools", None)),
+                "web_search": settings.web_search_configured(),
+                "weather": "qweather" if settings.qweather_api_key else "open-meteo",
             },
             "idle_timeout_s": settings.idle_timeout_s,
             "time": _now_iso(),
@@ -361,6 +383,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "model": settings.llm_model,
                 "thinking": settings.llm_thinking,
                 "api_key_set": bool(settings.llm_api_key),
+            },
+            "tools": {
+                "enabled": settings.tools_enabled,
+                "timezone": settings.timezone,
+                "default_city": settings.default_city,
+                "web_search": settings.web_search_configured(),
+                "weather": "qweather" if settings.qweather_api_key else "open-meteo",
             },
             "vad": {
                 "provider": settings.vad_provider,
