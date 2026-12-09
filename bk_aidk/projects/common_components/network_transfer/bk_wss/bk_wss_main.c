@@ -231,6 +231,10 @@ int rtc_user_audio_rx_data_handle(unsigned char *data, unsigned int size, const 
 {
     bk_err_t ret = BK_OK;
 
+    /* Downlink speech keeps the conversation alive: a long TTS reply must
+     * not be cut by the local 35 s idle fallback. */
+    app_event_note_dialog_activity();
+
     #if CONFIG_DEBUG_DUMP
     if(rx_spk_data_flag)
     {
@@ -272,6 +276,9 @@ void rtc_websocket_msg_handle(char *json_text, unsigned int size)
         return;
     }
 
+    /* Any text from the agent server means the conversation is still alive. */
+    app_event_note_dialog_activity();
+
     if (strcmp(type->valuestring, "hello_response") == 0) {
         int ret = rtc_websocket_parse_hello(root);
 		if (ret == 200) {
@@ -299,6 +306,23 @@ void rtc_websocket_msg_handle(char *json_text, unsigned int size)
 #if CONFIG_SINGLE_SCREEN_FONT_DISPLAY
 		rtc_websocket_audio_receive_text(__get_beken_rtc(), (uint8_t *)json_text, size);
 #endif
+    } else if (strcmp(type->valuestring, "agent.command") == 0) {
+        cJSON *action = cJSON_GetObjectItem(root, "action");
+        if (action && cJSON_IsString(action) && action->valuestring) {
+            LOGI("agent command: %s\r\n", action->valuestring);
+            if (strcmp(action->valuestring, "show_weather") == 0) {
+                /* Show weather + clock; app_event also ends the session. */
+                app_event_send_msg(APP_EVT_SHOW_WEATHER, 0);
+            } else if (strcmp(action->valuestring, "end_session") == 0) {
+                cJSON *silent = cJSON_GetObjectItem(root, "silent");
+                uint32_t param = (silent && cJSON_IsTrue(silent)) ? 1u : 0u;
+                app_event_send_msg(APP_EVT_ASR_STANDBY, param);
+            } else {
+                LOGW("unknown agent command: %s\r\n", action->valuestring);
+            }
+        }
+    } else if (strcmp(type->valuestring, "agent.activity") == 0) {
+        /* The timestamp was already refreshed for every text message above. */
     } 
 #if CONFIG_BK_WSS_TRANS_NOPSRAM
     else if (strcmp(type->valuestring, "session.updated") == 0) {
@@ -346,7 +370,10 @@ void rtc_websocket_event_handler(void* event_handler_arg, char *event_base, int3
 			g_connected_flag = false;
 			if(__get_beken_rtc()) {
 				__get_beken_rtc()->disconnecting_state++;
-				if (__get_beken_rtc()->disconnecting_state == 1)
+				/* An expected close (standby/end command/idle timeout) must
+				 * not play the "connection lost" warning. */
+				if (__get_beken_rtc()->disconnecting_state == 1 &&
+				    app_event_dialog_active())
 					app_event_send_msg(APP_EVT_RTC_CONNECTION_LOST, 0);
 			}
 			break;

@@ -28,7 +28,7 @@ from .tts import AlibabaTTS, MockTTS, TTSError
 
 logger = logging.getLogger(__name__)
 
-SERVICE_VERSION = "1.1.0"
+SERVICE_VERSION = "1.2.0"
 
 
 def _now_iso() -> str:
@@ -221,6 +221,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "thinking": settings.llm_thinking,
                 "model": settings.llm_model,
             },
+            "idle_timeout_s": settings.idle_timeout_s,
             "time": _now_iso(),
         }
 

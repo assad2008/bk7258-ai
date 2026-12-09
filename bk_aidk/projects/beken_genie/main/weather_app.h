@@ -28,6 +28,10 @@ typedef struct {
  * progress or the worker thread could not be created. */
 bool weather_app_request_refresh(void);
 
+/* Paint the weather/clock page immediately from cached data (placeholders if
+ * nothing was fetched yet) and refresh it in the background when stale. */
+void weather_app_show_now(void);
+
 /* Resolve a city name through QWeather geo lookup, persist it, then fetch
  * and display the weather.  Returns false when busy. */
 bool weather_app_request_city(const char *city_name);

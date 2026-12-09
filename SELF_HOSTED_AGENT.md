@@ -148,6 +148,18 @@ CRC8 使用 `bk_wss.c` 中的 `crc8_table`，初值 `0xFF`。设备端只在
 {"type": "reply_text", "text": "今天天气不错"}
 ```
 
+- 可选：`agent.command`，用于控制对话/屏幕（当前固件已支持）：
+
+```json
+{"type": "agent.command", "action": "show_weather", "reason": "user_show_display", "silent": true}
+{"type": "agent.command", "action": "end_session", "reason": "idle_timeout", "silent": true}
+```
+
+`show_weather` 让设备切回天气 + 时钟页并结束对话；`end_session` 只结束对话。
+30 秒没有新对话时服务端发送 `end_session`，固件另有 35 秒本地兜底。
+服务端在 VAD 检测到用户开始说话时还会发 `{"type":"agent.activity"}`，让固件
+重置本地兜底计时（避免用户刚好在 30 秒边界开口时被本地计时器打断）。
+
 如果使用 `CONFIG_BK_WSS_TRANS_NOPSRAM` 变体，还要支持：
 
 - `session.update` → 回 `session.updated`

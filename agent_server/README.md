@@ -101,10 +101,21 @@ BK7258 扬声器播放
 - `{"type":"reply_text","text":"小艾的回复"}`：设备可显示回复字幕
 - `{"type":"response.audio.done"}`：本轮 TTS 播放结束
 - `{"type":"agent.config","config":{...}}`：设备唤醒后上报板子网页保存的语音设置（音色、语速、音量、人设、模型、思考模式），服务端应用并写入 `data/agent_settings.json`
+- `{"type":"agent.command","action":"show_weather","reason":"user_show_display","silent":true}`：设备切回天气 + 时钟页面，并结束当前对话
+- `{"type":"agent.command","action":"end_session","reason":"idle_timeout","silent":true}`：设备结束对话。`silent=true` 时不播放“再见”提示音（30 秒空闲超时用）；用户明确说“对话结束/不想对话/再见”时为 `false`
+- `{"type":"agent.activity"}`：VAD 检测到用户开始说话，设备收到后重置本地 35 秒空闲兜底计时（无需回复）
 
 固件在收到 `hello_response` 后会发送一次 `agent.config`；当前非
-`CONFIG_BK_WSS_TRANS_NOPSRAM` 固件只处理 `hello_response` 和字幕，`reply_text`
-在 `CONFIG_SINGLE_SCREEN_FONT_DISPLAY` 下显示。不发字幕也不影响语音。
+`CONFIG_BK_WSS_TRANS_NOPSRAM` 固件只处理 `hello_response`、字幕和
+`agent.command`，`reply_text` 在 `CONFIG_SINGLE_SCREEN_FONT_DISPLAY` 下显示。
+不发字幕也不影响语音。
+
+### 3.4 对话状态（固件行为）
+
+- 只有“小艾小艾”会启动会话；唤醒后两块屏幕显示 `/genie_eye.avi` 眨眼动画。
+- 服务端连续 30 秒没有新的用户语音/回复时发送 `end_session`（`AGENT_IDLE_TIMEOUT`）；固件另有 35 秒本地兜底。
+- 对话结束后固件不再关闭屏幕，而是立即重绘天气 + 时钟/日期/农历页面。
+- 说“屏幕显示”时服务端识别为显示命令（离线 Wanson 词表没有该词，必须先唤醒）；说“对话结束/不想对话/再见/拜拜”会结束对话。
 
 ---
 
@@ -445,7 +456,9 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
    - `user: ...`
    - `assistant: ...`
    - `TTS ok ...`
-6. 设备应能听到回复；说“再见再见”停止会话。
+6. 设备应能听到回复；说“再见”“对话结束”或“不想对话”停止会话；
+7. 说完后 30 秒没有新对话，服务端日志出现 `conversation idle for 30.0 s, ending session`，设备屏幕回到天气/时钟页；
+8. 对话中说“屏幕显示”，服务端日志出现 `voice command: show weather/clock page`，设备立即显示天气/时钟并结束会话。
 
 ---
 
@@ -471,6 +484,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | `VAD_MAX_SPEECH_MS` | 15000 | 单段最长 |
 | `MOCK_PIPELINE` | 0 | 1 = 本地假 ASR/LLM/TTS |
 | `SEND_GREETING` | 1 | 连接后是否主动问候 |
+| `AGENT_IDLE_TIMEOUT` | 30 | 多少秒没有新对话就结束会话；0 = 关闭服务端空闲计时（固件仍有 35 秒兜底） |
 | `TTS_PREBUFFER_MS` | 300 | 首个语音帧前预填给设备的音频量 |
 | `TTS_BUFFER_LOW_MS` | 400 | 设备缓冲区低于该值就补发（估算值） |
 | `TTS_BURST_MS` | 120 | 每次补发的音频长度 |

@@ -8,7 +8,7 @@
 - **当前工程**：`beken_genie` + Agora 示例（SDK `bk_aidk` `ai_release/v2.0.1.8` + Agora 示例 `projects`）。
 - **当前固件**：已通过 OTA 升级为本工作区构建的版本；已关闭 3 分钟待机深度睡眠；音量等级 10/10；Wi-Fi 配网保留；内置 HTTP 配置服务（端口 80）。
 - **串口**：`COM9`，115200 8N1（板载 CH340）。
-- **网络**：板子 `192.168.10.56`（DHCP，可能变化），PC `192.168.10.55`（本次实测，以 `Get-NetIPAddress` 为准）。
+- **网络**：板子 `192.168.10.56`（DHCP，可能变化），PC `192.168.10.52`（2026-12-09 实测，DHCP，以 `Get-NetIPAddress` 为准）。
 - **用户原始资料**：`BK7258_AI玩具开发板_开发技术文档.md`、`微信图片_20261125173931_94_76.jpg` —— 不要删除、覆盖或移动。
 
 ## 目录结构
@@ -106,7 +106,7 @@ make bk7258 PROJECT=beken_genie -j8
   - `projects/common_components/bk_app_event/app_event.c` 的 `app_event_asr_evt_callback()` 不能被提前 `return`，否则能识别唤醒词但 App 不启动对话（无提示音、无 AI 响应）。
   - 关闭词为模糊匹配：识别结果包含“再见”或“拜拜”即视为关闭（ASR 常返回“再见拜拜了”“拜拜再见”等变体，精确匹配“再见再见”会漏识别），逻辑在 `armino_asr.c`。
   - CPU2 的 ASR 日志不走主串口，验证关闭词看 App 日志 `app_evt:E(...):asr event callback: 1`（唤醒是 `0`）。
-  - 语音调出天气/时间/日历：说 **“回家模式”**（`armino_asr.c` 返回 3 → CPU1 新事件 `AUD_TRAS_ASR_SHOW_WEATHER_IND` → App `APP_EVT_SHOW_WEATHER` → `weather_app_request_refresh()`）。Wanson 离线词表固定，**没有“屏幕显示”**；如必须新增该词，需要华镇重新生成 `libasr.a` 和 FST 模型。
+  - 语音调出天气/时间/日历：说 **“回家模式”**（`armino_asr.c` 返回 3 → CPU1 新事件 `AUD_TRAS_ASR_SHOW_WEATHER_IND` → App `APP_EVT_SHOW_WEATHER` → `weather_app_show_now()`，显示天气/时钟并结束对话）。Wanson 离线词表固定，**没有“屏幕显示”**；该词由服务端 ASR 识别（见下条），如要让它在离线状态也能直接唤醒，需要华镇重新生成 `libasr.a` 和 FST 模型。
   - 上述两项被重置后，串口仍可能有正常音频日志但唤醒无反应；可用 `log 1 3` 提高日志级别后对麦克风说“小艾小艾”，出现 `asr event callback: 0` 即识别链路正常。
 - 提示音：`projects/common_components/resource/*_zh.wav` 为中文提示音（16 kHz 单声道 16-bit，微软 Huihui TTS），`app_event.c` 使用 `_zh.wav` 路径；文件需放到 SD NAND 根目录。可用 `POST /api/fs/fetch` 从 PC HTTP 服务写入（见 `HTTP_CONFIG_SERVER.md`）。WAV 必须是标准 44 字节头（`fmt` 块 16 字节）；带 18 字节 `fmt`（含 cbSize）的文件会被 SDK 判定 `check wav head fail` 而无法播放，TTS 生成后需去掉 `fmt` 里的 2 字节 cbSize 并把 `fmt` 长度改为 16。
 - `projects/common_components/bk_countdown/countdown_app.c`：
@@ -128,6 +128,15 @@ make bk7258 PROJECT=beken_genie -j8
 - Token header 实测（2026-12-09 22:44）：串口显示 `custom headers: 67 bytes`，`ws://49.232.238.15:8771` 与 `wss://echo.websocket.org/ws` 均完成握手（后者 `ssl_handshake done`）；串口日志中 token 和 `Authorization: Bearer` 出现次数为 0；`/api/ai/config` 的 `server_url` 已恢复为 `http://49.232.238.15:8771`。
 - 调试接口：`POST /api/ai/start` 模拟唤醒（走 `APP_EVT_ASR_WAKEUP`，用于不说话的 WSS 联调）；`POST /api/ai/stop` 现在也走 `APP_EVT_ASR_STANDBY`，由 app_event 线程统一启停。
 - 关闭词匹配只接受较短的整句（UTF-8 ≤24 字节，约 8 个汉字）且包含“再见/拜拜”，避免长句里出现“再见”被误判为关闭。
+- 对话交互（2026-12-09）：
+  - 唤醒后双屏显示 `/genie_eye.avi`（眨眼）；对话结束不再 `lvgl_app_deinit()` 关屏，而是保持 LCD 常开并立即重绘天气 + 时钟/日期页（`weather_app_show_now()`，先显示缓存，数据过期再后台刷新）。
+  - 30 秒无新对话结束：服务端 `AGENT_IDLE_TIMEOUT=30`（`agent_server/app/pipeline.py` 的 `idle_watch()`）发送 `{"type":"agent.command","action":"end_session","reason":"idle_timeout","silent":true}`；固件 `app_event.c` 的 `dlg_idle` 线程 35 秒本地兜底。WSS 文本、下行音频、唤醒都会刷新固件计时。
+  - 语音“屏幕显示”：离线 Wanson 词表没有该词，必须先用“小艾小艾”唤醒，由服务端 `agent_server/app/intent.py` 从 ASR 文本识别（“屏幕显示/显示屏幕/回家模式”），发送 `{"type":"agent.command","action":"show_weather"}`，设备显示天气 + 时钟并结束对话。
+  - 说“对话结束/不想对话/不聊了/再见/拜拜”结束对话（服务端识别 + 原离线再见词）；`silent=1` 的结束不播放“再见”提示音。
+  - `rtc_websocket_msg_handle()` 处理 `agent.command`；`lvgl_app_show_eyes()` 在显示已打开（天气页）时切回眼睛 AVI；`weather_app_show_now()` 直接调用 `lvgl_app_show_weather()`。
+  - 正常结束由设备主动关 WSS，服务端不先关 socket，避免固件误报 `APP_EVT_RTC_CONNECTION_LOST` 并播放断线提示音（`app_event_dialog_active()` 也做了兜底判断）。
+- 2026-12-09 23:14 OTA/实测：`app_pack.rbl` 通过 `POST /api/ota` 升级成功，`fw_build=Dec  9 2026 23:02:45`，Wi-Fi 自动回连；`/api/ai/start` → 4 s → `/api/ai/stop` 堆内存 66 KB → 51 KB → 66 KB；start 后不操作 42 s 堆内存恢复 66 KB，验证 35 秒本地兜底会结束会话。
+- 截至本次 OTA，`49.232.238.15:8771` 上的 `agent_server` 仍是旧版；要让“屏幕显示”“对话结束/不想对话”“服务端 30 秒计时”生效，需要把本工作区 `agent_server` 部署上去（固件 35 秒兜底和离线“再见/拜拜”已生效）。
 - `projects/common_components/dual_screen_avi_play/`：LVGL 双屏文字/天气界面；左屏（画布 y=0..159）城市在顶部，下方为居中的“当前温度 + 天气图标 + 天气文字”一行（20 px 字体，避免超出 160 px），再下方为最低℃至最高℃和湿度；右屏（y=160..319）时钟/日期/星期/农历；新增 `lv_font_hello.c`、`lv_font_weather_20/24/48.c`、`lv_font_lunar_22.c`、`weather_icons.c`（56×56 天气图标）。`lv_font_weather_24.c` 的 `--symbols` 需包含 `至`（温度范围分隔符），否则会缺字；`lv_font_lunar_22.c` 的 `--symbols` 需包含 `一`，否则“初一/十一/廿一/三十一”会缺“一”。
 - `projects/beken_genie/main/weather_app.c`：和风天气 v7 `weather/now`；设备端 Ed25519 JWT（内置 TweetNaCl）、SNTP 对时、gzip（miniz tinfl）；城市通过 `/api/weather/city` 查询并保存到 easyflash `w_city_id`/`w_city_name`（默认西安）。
 - 天气页自动刷新：首次显示后启动 `wx_tick` 线程，每分钟更新右屏时钟（`HH:MM`，冒号每 500 ms 切换一次实现每秒闪烁）并按本地时间重算日期/星期/农历；每 30 分钟静默刷新一次天气，AI 对话/动画占用屏幕时不抢占画面（显示关闭时仅更新状态）。左屏温度范围来自和风天气 `weather/3d` 的 `tempMin`/`tempMax`（显示为 `-7℃至0℃`），图标来自 `now.icon` / `iconDay`。
@@ -148,7 +157,7 @@ D:\Python313\python.exe -m http.server 9000 --bind 0.0.0.0 `
 2. 串口 `COM9` 发送：
 
 ```text
-http_ota http://192.168.10.55:9000/app_pack.rbl
+http_ota http://192.168.10.52:9000/app_pack.rbl
 ```
 
 3. 看到 `OTA ... (100.00%)`、`ota_success.`、`bk_reboot` 即成功；板子重启后自动回连 Wi-Fi，工厂配置会先 `save config to flash`，Wi-Fi/音量保留。

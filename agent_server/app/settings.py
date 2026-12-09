@@ -93,6 +93,9 @@ class Settings:
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     max_history: int = 12
     greeting_text: str = "你好呀，我是小艾，很高兴见到你。"
+    # End the conversation after this many seconds without a new utterance.
+    # 0 disables the server-side idle timer (the firmware still has a fallback).
+    idle_timeout_s: float = 30.0
 
     # VAD / audio.
     vad_provider: str = "energy"  # energy | webrtcvad
@@ -192,6 +195,7 @@ class Settings:
             system_prompt=_env("AGENT_SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT),
             max_history=_env_int("AGENT_MAX_HISTORY", 12),
             greeting_text=_env("AGENT_GREETING", "你好呀，我是小艾，很高兴见到你。"),
+            idle_timeout_s=_env_float("AGENT_IDLE_TIMEOUT", 30.0),
             vad_provider=_env("VAD_PROVIDER", "energy").lower(),
             vad_energy_threshold=_env_float("VAD_ENERGY_THRESHOLD", 450.0),
             vad_start_ms=_env_int("VAD_START_MS", 200),

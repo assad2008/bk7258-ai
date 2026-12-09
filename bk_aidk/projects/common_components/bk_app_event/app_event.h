@@ -82,6 +82,12 @@ void app_event_init(void);
 bk_err_t app_event_send_msg(uint32_t event, uint32_t param);
 bk_err_t app_play_prompt_tone_file(const char *path);
 
+/* Conversation-idle fallback used by bk_wss: every server text/audio message
+ * and every wake-up resets the timer; when it expires the app event thread
+ * ends the conversation (weather page returns, AI stream stops). */
+void app_event_note_dialog_activity(void);
+int app_event_dialog_active(void);
+
 typedef struct
 {
     beken_thread_t thread;

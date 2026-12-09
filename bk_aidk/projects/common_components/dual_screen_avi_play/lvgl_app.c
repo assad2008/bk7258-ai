@@ -85,6 +85,21 @@ void lvgl_app_play(char *avi_name)
     }
 }
 
+/* Show the blinking-eyes animation on both panels.  When the display is
+ * already open (for example on the weather page after a previous
+ * conversation) this switches back to the AVI; when it is closed, the open
+ * handler starts /genie_eye.avi by itself. */
+void lvgl_app_show_eyes(void)
+{
+    if (lvgl_app_init_flag == 0)
+    {
+        lvgl_app_init();
+        return;
+    }
+
+    lvgl_app_play("/genie_eye.avi");
+}
+
 void lvgl_app_show_text(const char *text)
 {
     bk_err_t ret;

@@ -119,6 +119,9 @@ extern void lvgl_app_init(void);
 extern void lvgl_app_deinit(void);
 extern uint8_t lvgl_app_init_flag;
 extern void lvgl_app_play(char *avi_name);
+#if CONFIG_DUAL_SCREEN_AVI_PLAY
+extern void lvgl_app_show_eyes(void);
+#endif
 #endif
 extern bk_err_t agora_stop(void);
 static app_evt_info_t app_evt_info;
@@ -128,6 +131,50 @@ extern void agora_convoai_engine_load_config();
 extern void agora_convoai_engine_start();
 extern void agora_convoai_engine_stop();
 extern bool weather_app_request_refresh(void);
+extern void weather_app_show_now(void);
+
+/* The server ends the conversation after 30 s of silence; this is the local
+ * fallback in case the agent server is unreachable or an older server does
+ * not send the end command.  It is intentionally a little longer so the
+ * normal path is always the server-side timer. */
+#define DIALOG_IDLE_FALLBACK_MS (35 * 1000)
+
+static volatile uint32_t s_dialog_last_activity = 0;
+static volatile uint8_t s_dialog_active = 0;
+static beken_thread_t s_dialog_idle_thread_hdl = NULL;
+
+void app_event_note_dialog_activity(void)
+{
+    s_dialog_last_activity = rtos_get_time();
+}
+
+int app_event_dialog_active(void)
+{
+    return s_dialog_active;
+}
+
+static void app_event_dialog_idle_thread(beken_thread_arg_t arg)
+{
+    (void)arg;
+
+    for (;;)
+    {
+        rtos_delay_milliseconds(1000);
+
+        if (!s_dialog_active)
+        {
+            continue;
+        }
+
+        if ((uint32_t)(rtos_get_time() - s_dialog_last_activity) >= DIALOG_IDLE_FALLBACK_MS)
+        {
+            s_dialog_active = 0;
+            LOGI("dialog idle timeout, end conversation\n");
+            /* param 1 = silent: do not play the "bye" prompt tone. */
+            app_event_send_msg(APP_EVT_ASR_STANDBY, 1);
+        }
+    }
+}
 
 bk_err_t app_event_send_msg(uint32_t event, uint32_t param)
 {
@@ -509,6 +556,7 @@ static void app_event_thread(beken_thread_arg_t data)
         if (ret == BK_OK)
         {
             bool skip_countdown_update = false;
+            bool end_to_weather = false;
             switch (msg.event)
             {
                 case APP_EVT_SMART_CONFIG_START:
@@ -555,6 +603,8 @@ static void app_event_thread(beken_thread_arg_t data)
 #endif
                 case APP_EVT_ASR_WAKEUP:	//hi armino
                     is_standby = 0;
+                    s_dialog_active = 1;
+                    app_event_note_dialog_activity();
                     indicates_state &= ~(1<<INDICATES_STANDBY);
                     s_active_tickets &= ~(1 << COUNTDOWN_TICKET_STANDBY);
                     LOGI("APP_EVT_ASR_WAKEUP\n");
@@ -574,7 +624,15 @@ static void app_event_thread(beken_thread_arg_t data)
                     agora_convoai_engine_start();
 #endif
 #if (CONFIG_DUAL_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_FONT_DISPLAY)
+#if CONFIG_DUAL_SCREEN_AVI_PLAY
+                    /* The weather page may still be on screen from the last
+                     * conversation; switch both panels back to the blinking
+                     * eyes.  lvgl_app_show_eyes() opens the display when it is
+                     * closed (the open handler starts /genie_eye.avi). */
+                    lvgl_app_show_eyes();
+#else
                     lvgl_app_init();
+#endif
 #endif
                     //TODO optimize
                     if (!is_network_provisioning){
@@ -588,17 +646,34 @@ static void app_event_thread(beken_thread_arg_t data)
                     rtc_websocket_rx_data_clean();
 #endif
                     break;
+                case APP_EVT_SHOW_WEATHER:
+                    LOGI("APP_EVT_SHOW_WEATHER\n");
+                    /* Showing the weather page also ends an active
+                     * conversation, so the eyes do not cover it. */
+                    end_to_weather = true;
+                    /* fall through */
                 case APP_EVT_ASR_STANDBY:	//byebye armino
+                    s_dialog_active = 0;
+                    if (is_standby)
+                    {
+                        LOGI("APP_EVT_ASR_STANDBY ignored (already standby)\n");
+                        weather_app_show_now();
+                        break;
+                    }
                     is_standby = 1;
                     indicates_state |= (1<<INDICATES_STANDBY);
                     s_active_tickets |= (1 << COUNTDOWN_TICKET_STANDBY);
-                    LOGI("APP_EVT_ASR_STANDBY\n");
+                    LOGI("APP_EVT_ASR_STANDBY (show_weather=%d)\n", end_to_weather);
 #if CONFIG_AUD_INTF_SUPPORT_PROMPT_TONE && !(CONFIG_A2DP_SINK_DEMO || CONFIG_HFP_HF_DEMO)
-                    app_play_prompt_tone(APP_EVT_ASR_STANDBY);
+                    /* Only an explicit close plays the "bye" tone; the idle
+                     * timeout and the display command end silently. */
+                    if (!end_to_weather && msg.param == 0)
+                    {
+                        app_play_prompt_tone(APP_EVT_ASR_STANDBY);
+                    }
 #endif
-#if (CONFIG_DUAL_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_AVI_PLAY || CONFIG_SINGLE_SCREEN_FONT_DISPLAY)
-                    lvgl_app_deinit();
-#endif
+                    /* Keep the LCD on and return to weather + clock/date. */
+                    weather_app_show_now();
 #if CONFIG_BK_WSS_TRANS
                     beken_rtc_stop();
 #else
@@ -610,10 +685,6 @@ static void app_event_thread(beken_thread_arg_t data)
                      * sporadic disconnects/reconnect storms on some APs. */
                     bk_wifi_sta_pm_disable();
                     bk_pm_module_vote_cpu_freq(PM_DEV_ID_AUDIO, PM_CPU_FRQ_240M);
-                    break;
-                case APP_EVT_SHOW_WEATHER:
-                    LOGI("APP_EVT_SHOW_WEATHER\n");
-                    weather_app_request_refresh();
                     break;
 
 //-------------------network event start ------------------------------------------------------------------
@@ -973,6 +1044,19 @@ void app_event_init(void)
     {
         LOGE("%s, init thread failed\r\n", __func__);
         return;
+    }
+
+    /* Local 35 s conversation-idle fallback; the agent server normally ends
+     * the session first with an agent.command message. */
+    ret = rtos_create_thread(&s_dialog_idle_thread_hdl,
+                             BEKEN_DEFAULT_WORKER_PRIORITY - 2,
+                             "dlg_idle",
+                             (beken_thread_function_t)app_event_dialog_idle_thread,
+                             1024,
+                             NULL);
+    if (ret != kNoErr)
+    {
+        LOGE("%s, init dialog idle thread failed\r\n", __func__);
     }
 
     ret = rtos_init_mutex(&s_event_mutex);

@@ -4,12 +4,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
+import time
 from dataclasses import dataclass, field
 
+from .intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
 from .protocol import (
     FRAME_BYTES,
     FRAME_MS,
     SAMPLE_RATE,
+    agent_activity,
+    agent_command,
     chunk_pcm,
     hello_response,
     pack_frame,
@@ -132,7 +136,12 @@ class ConnectionSession:
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _tts_task: asyncio.Task | None = None
     _process_task: asyncio.Task | None = None
+    _idle_task: asyncio.Task | None = None
+    _close_task: asyncio.Task | None = None
     _closed: bool = False
+    _ending: bool = False
+    _processing: bool = False
+    _last_activity: float = 0.0
     _session_row: int | None = None
 
     def __post_init__(self):
@@ -171,11 +180,15 @@ class ConnectionSession:
                     settings.frame_ms,
                 )
             await self.send_text(protocol.hello_response())
+            self.touch()
 
             if settings.send_greeting and settings.greeting_text:
                 self._tts_task = asyncio.create_task(
                     self.speak(settings.greeting_text, add_to_history=False)
                 )
+
+            if settings.idle_timeout_s > 0:
+                self._idle_task = asyncio.create_task(self.idle_watch())
 
             while not self._closed:
                 message = await self.websocket.receive()
@@ -233,7 +246,7 @@ class ConnectionSession:
 
         async def send_slice(start: int, end: int) -> None:
             for chunk in frames[start:end]:
-                if self._closed:
+                if self._closed or self._ending:
                     return
                 self.sequence = (self.sequence + 1) & 0xFFFF
                 await self.send_bytes(pack_frame(chunk, self.sequence))
@@ -245,7 +258,7 @@ class ConnectionSession:
         index = pre_roll
 
         while index < len(frames):
-            if self._closed:
+            if self._closed or self._ending:
                 return
             buffered_ms = sent_ms - (loop.time() - started) * 1000.0
             if buffered_ms <= settings.tts_buffer_low_ms:
@@ -255,6 +268,65 @@ class ConnectionSession:
                 index = end
             else:
                 await asyncio.sleep(tick)
+
+    def touch(self) -> None:
+        """Mark the conversation as active (new utterance / reply)."""
+        self._last_activity = time.monotonic()
+
+    async def idle_watch(self) -> None:
+        """End the conversation after ``idle_timeout_s`` seconds of silence."""
+        settings = self.pipeline.settings
+        while not self._closed and not self._ending:
+            await asyncio.sleep(0.5)
+            if self._closed or self._ending:
+                return
+            # An utterance, ASR/LLM call or TTS stream is in progress.
+            if self._processing:
+                continue
+            if self._tts_task and not self._tts_task.done():
+                continue
+            if time.monotonic() - self._last_activity >= settings.idle_timeout_s:
+                logger.info(
+                    "conversation idle for %.1f s, ending session",
+                    settings.idle_timeout_s,
+                )
+                await self.end_session("idle_timeout", silent=True)
+                return
+
+    async def end_session(
+        self,
+        reason: str,
+        silent: bool,
+        action: str = "end_session",
+    ) -> None:
+        """Tell the firmware to leave the conversation and stop the stream."""
+        if self._ending:
+            return
+        self._ending = True
+        logger.info("end conversation: reason=%s action=%s silent=%s", reason, action, silent)
+
+        await self.barge_in()
+        try:
+            await self.send_text(
+                agent_command(action, reason=reason, silent=silent)
+            )
+        except Exception:
+            logger.exception("failed to send %s command", action)
+
+        # Do not close the socket immediately.  The firmware stops the session
+        # and closes its side first; closing first would make it report a
+        # "connection lost" event (and play the error prompt).
+        self._close_task = asyncio.create_task(self._close_after(5.0))
+
+    async def _close_after(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self.websocket.close()
+        except Exception:
+            pass
 
     async def on_text(self, text: str) -> None:
         import json
@@ -320,6 +392,9 @@ class ConnectionSession:
     async def on_audio(self, data: bytes) -> None:
         from . import protocol
 
+        if self._ending:
+            return
+
         try:
             frames = protocol.unpack_frames(data)
         except protocol.ProtocolError as exc:
@@ -329,8 +404,14 @@ class ConnectionSession:
         for frame in frames:
             result = self.vad.process(frame.payload)
             if result.event == "start":
+                self.touch()
+                try:
+                    await self.send_text(agent_activity())
+                except Exception:
+                    logger.exception("failed to send activity message")
                 await self.barge_in()
             elif result.event == "end" and result.utterance:
+                self.touch()
                 if self._process_task and not self._process_task.done():
                     logger.info("previous utterance still processing, dropping new one")
                     continue
@@ -340,52 +421,72 @@ class ConnectionSession:
 
     async def process_utterance(self, pcm: bytes) -> None:
         settings = self.pipeline.settings
+        self._processing = True
         try:
-            text = await self.pipeline.asr.transcribe(pcm)
-        except Exception:
-            logger.exception("ASR failed")
-            await self.send_text(reply_text("抱歉，我刚才没听清。"))
-            return
-
-        if not text:
-            logger.info("ASR returned empty text")
-            return
-
-        logger.info("user: %s", text)
-        await self.send_text(request_text(text))
-        if self.pipeline.store is not None and self._session_row is not None:
             try:
-                self.pipeline.store.turn(self._session_row, text)
+                text = await self.pipeline.asr.transcribe(pcm)
             except Exception:
-                logger.exception("failed to record turn")
+                logger.exception("ASR failed")
+                await self.send_text(reply_text("抱歉，我刚才没听清。"))
+                return
 
-        self.history.append({"role": "user", "content": text})
-        if len(self.history) > 1 + settings.max_history * 2:
-            self.history = [self.history[0]] + self.history[-(settings.max_history * 2):]
+            if not text:
+                logger.info("ASR returned empty text")
+                return
 
-        # Pick up persona changes from the admin page without reconnecting.
-        if self.history:
-            self.history[0]["content"] = settings.system_prompt
+            logger.info("user: %s", text)
+            await self.send_text(request_text(text))
+            if self.pipeline.store is not None and self._session_row is not None:
+                try:
+                    self.pipeline.store.turn(self._session_row, text)
+                except Exception:
+                    logger.exception("failed to record turn")
 
-        try:
-            reply = await self.pipeline.llm.chat(self.history)
-        except Exception:
-            logger.exception("LLM failed")
-            reply = "抱歉，我刚才走神了，可以再说一遍吗？"
+            intent = detect_intent(text)
+            if intent == INTENT_END:
+                logger.info("voice command: end conversation")
+                await self.end_session("user_end", silent=False)
+                return
+            if intent == INTENT_SHOW_DISPLAY:
+                logger.info("voice command: show weather/clock page")
+                await self.end_session(
+                    "user_show_display",
+                    silent=True,
+                    action="show_weather",
+                )
+                return
 
-        logger.info("assistant: %s", reply)
-        self.history.append({"role": "assistant", "content": reply})
+            self.history.append({"role": "user", "content": text})
+            if len(self.history) > 1 + settings.max_history * 2:
+                self.history = [self.history[0]] + self.history[-(settings.max_history * 2):]
 
-        # Run TTS as a cancellable task so a new speech start can barge in.
-        self._tts_task = asyncio.create_task(self.speak(reply))
-        try:
-            await self._tts_task
-        except asyncio.CancelledError:
-            return
+            # Pick up persona changes from the admin page without reconnecting.
+            if self.history:
+                self.history[0]["content"] = settings.system_prompt
+
+            try:
+                reply = await self.pipeline.llm.chat(self.history)
+            except Exception:
+                logger.exception("LLM failed")
+                reply = "抱歉，我刚才走神了，可以再说一遍吗？"
+
+            logger.info("assistant: %s", reply)
+            self.history.append({"role": "assistant", "content": reply})
+
+            # Run TTS as a cancellable task so a new speech start can barge in.
+            self._tts_task = asyncio.create_task(self.speak(reply))
+            try:
+                await self._tts_task
+            except asyncio.CancelledError:
+                return
+            finally:
+                self._tts_task = None
         finally:
-            self._tts_task = None
+            self._processing = False
+            self.touch()
 
     async def speak(self, text: str, add_to_history: bool = True) -> None:
+        self.touch()
         try:
             pcm = await self.pipeline.tts.synthesize(text)
         except Exception:
@@ -394,9 +495,14 @@ class ConnectionSession:
 
         if not pcm:
             return
+        if self._ending:
+            return
         await self.send_text(reply_text(text))
         await self.send_pcm(pcm)
+        if self._ending:
+            return
         await self.send_text(response_audio_done())
+        self.touch()
 
     async def barge_in(self) -> None:
         if self._tts_task and not self._tts_task.done():
@@ -405,10 +511,11 @@ class ConnectionSession:
             self._tts_task = None
 
     async def cancel_tasks(self) -> None:
-        for task in (self._tts_task, self._process_task):
+        tasks = (self._tts_task, self._process_task, self._idle_task, self._close_task)
+        for task in tasks:
             if task and not task.done():
                 task.cancel()
-        for task in (self._tts_task, self._process_task):
+        for task in tasks:
             if task:
                 try:
                     await task

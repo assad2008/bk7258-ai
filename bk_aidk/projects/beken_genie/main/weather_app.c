@@ -944,6 +944,13 @@ static weather_app_status_t s_status;
 static char s_pending_city[32];
 static volatile bool s_city_pending;
 
+/* Last rendered weather page.  Conversation end / display commands paint it
+ * immediately instead of waiting for the next HTTPS fetch. */
+static lv_weather_info_t s_last_info;
+static volatile bool s_last_info_valid;
+static beken_mutex_t s_info_lock;
+static volatile bool s_info_lock_ready;
+
 static beken_mutex_t s_request_lock;
 static volatile bool s_lock_ready;
 static volatile bool s_tick_ready;
@@ -953,6 +960,21 @@ static volatile bool s_boot_display_pending;/* paint the page before fetching */
 static volatile bool s_boot_shown;          /* boot page already requested */
 
 static bool weather_start_job(bool show, const char *city_name, bool boot);
+
+/* Keep a copy of the last complete page so it can be repainted without a
+ * network round trip.  Called from the weather worker, read from the app
+ * event thread. */
+static void weather_cache_info(const lv_weather_info_t *info)
+{
+    if (s_info_lock_ready) {
+        rtos_lock_mutex(&s_info_lock);
+    }
+    s_last_info = *info;
+    s_last_info_valid = true;
+    if (s_info_lock_ready) {
+        rtos_unlock_mutex(&s_info_lock);
+    }
+}
 
 /* Paint the two panels before the first fetch completes: left panel shows the
  * configured city with "--" until the weather arrives, right panel "--:--"
@@ -1022,6 +1044,8 @@ static void weather_thread(beken_thread_arg_t arg)
     if (can_fetch) {
         fetch_ret = weather_fetch(&st, &info);
     }
+
+    weather_cache_info(&info);
 
     if (fetch_ret == 0) {
         st.ok = true;
@@ -1203,6 +1227,12 @@ static bool weather_tick_start(void)
         s_lock_ready = true;
     }
 
+    if (!s_info_lock_ready) {
+        if (rtos_init_mutex(&s_info_lock) == kNoErr) {
+            s_info_lock_ready = true;
+        }
+    }
+
     /* Set the flag before creating the thread: the new thread could run and
      * call weather_start_job() before rtos_create_thread() returns. */
     s_tick_ready = true;
@@ -1234,6 +1264,64 @@ bool weather_app_request_city(const char *city_name)
     }
 
     return weather_start_job(true, city_name, false);
+}
+
+/* Paint the weather/clock page right now from the cached copy (placeholders
+ * when nothing has been fetched yet).  Used when a conversation ends or the
+ * server sends a "show_weather" command; a stale cache is refreshed in the
+ * background without waiting for the network. */
+void weather_app_show_now(void)
+{
+    lv_weather_info_t info;
+    int64_t utc;
+    uint32_t now;
+
+    weather_tick_start();
+
+    memset(&info, 0, sizeof(info));
+    if (s_info_lock_ready) {
+        rtos_lock_mutex(&s_info_lock);
+    }
+    if (s_last_info_valid) {
+        info = s_last_info;
+    }
+    if (s_info_lock_ready) {
+        rtos_unlock_mutex(&s_info_lock);
+    }
+
+    city_load();
+    if (info.city[0] == 0) {
+        snprintf(info.city, sizeof(info.city), "%s", s_city_name);
+    }
+    if (info.temp[0] == 0) {
+        snprintf(info.temp, sizeof(info.temp), "--");
+    }
+    if (info.temp_range[0] == 0) {
+        snprintf(info.temp_range, sizeof(info.temp_range), "--");
+    }
+    if (info.text[0] == 0) {
+        snprintf(info.text, sizeof(info.text), "获取中");
+    }
+    if (info.humidity[0] == 0) {
+        snprintf(info.humidity, sizeof(info.humidity), " ");
+    }
+
+    utc = utc_now_cached();
+    if (utc != 0) {
+        weather_fill_date_time(&info, utc);
+    } else if (info.clock[0] == 0) {
+        snprintf(info.clock, sizeof(info.clock), "--:--");
+    }
+
+    lvgl_app_show_weather(&info);
+    s_display_requested = true;
+
+    now = rtos_get_time();
+    if (!s_busy &&
+        (s_status.updated_ms == 0 ||
+         (uint32_t)(now - s_status.updated_ms) >= WEATHER_REFRESH_INTERVAL_MS)) {
+        weather_request(false);
+    }
 }
 
 /* Called when the station gets an IP: paint the weather page right away

@@ -42,6 +42,10 @@ typedef struct {
  * display first when it is currently closed.  Runs on CPU0. */
 void lvgl_app_show_text(const char *text);
 
+/* Show the blinking-eyes animation on both panels, switching the page when
+ * the display is already open.  Opens the display if needed. */
+void lvgl_app_show_eyes(void);
+
 /* Left panel: city/temperature/weather; right panel: clock/date/weekday.
  * show opens the display if needed; update_* never opens it and only
  * refresh the labels when the weather page is still on screen. */

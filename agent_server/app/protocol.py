@@ -153,6 +153,18 @@ def response_audio_done(mode: str = "mutil-chat") -> str:
     return json.dumps({"type": "response.audio.done", "mode": mode}, ensure_ascii=False)
 
 
+def agent_command(action: str, **fields) -> str:
+    """Device control message (show weather, end the conversation, ...)."""
+    payload = {"type": "agent.command", "action": action}
+    payload.update(fields)
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def agent_activity() -> str:
+    """Tell the device that speech started, so its local idle timer resets."""
+    return json.dumps({"type": "agent.activity"}, ensure_ascii=False)
+
+
 def chunk_pcm(pcm: bytes, frame_bytes: int = FRAME_BYTES) -> Iterable[bytes]:
     for offset in range(0, len(pcm), frame_bytes):
         chunk = pcm[offset : offset + frame_bytes]
