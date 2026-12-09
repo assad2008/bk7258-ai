@@ -345,7 +345,8 @@ location /ws {
 
 ```text
 Agent 服务地址：https://agent.example.com
-WebSocket：wss://agent.example.com/ws?token=<设备Token>
+WebSocket：wss://agent.example.com/ws
+Token：放在 WebSocket Upgrade 请求的 Authorization: Bearer <设备Token> 头里
 ```
 
 只放行 80/443，不要直接暴露 8000。
@@ -376,9 +377,15 @@ websocket_cfg.uri = "wss://ai.aclsemi.com:9015";
 改为从设备网页的 `d_ai_server_url` + `d_ai_token_id` 生成：
 
 ```text
-http://192.168.10.55:8000  -> ws://192.168.10.55:8000/ws?token=...
-https://agent.example.com  -> wss://agent.example.com/ws?token=...
+http://192.168.10.55:8000  -> ws://192.168.10.55:8000/ws
+https://agent.example.com  -> wss://agent.example.com/ws
+ws://192.168.10.55:8000     -> ws://192.168.10.55:8000/ws
+wss://agent.example.com     -> wss://agent.example.com/ws
 ```
+
+Token 不再拼进 URL，而是作为 `Authorization: Bearer <token>\r\n` 放进
+WebSocket Upgrade 请求头；服务端 `/ws` 同时兼容 query token 和 Authorization
+头，固件现在优先用头。`http(s)://` 和 `ws(s)://` 两种写法都接受。
 
 ### 8.3 唤醒/关闭
 
@@ -432,7 +439,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 3. 保存，重启/唤醒；
 4. 对设备说“小艾小艾”，然后说话；
 5. 服务端日志应依次出现：
-   - `WebSocket /ws?token=... [accepted]`
+   - `WebSocket /ws [accepted]`（Token 在 `Authorization` 头里）
    - `device hello: format=pcm ...`
    - `VAD utterance: ...`
    - `user: ...`

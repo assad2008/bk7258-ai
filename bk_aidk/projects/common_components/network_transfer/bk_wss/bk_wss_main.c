@@ -397,42 +397,56 @@ static void __send_agent_config(transport client)
 #define AI_TOKEN_KEY      "d_ai_token_id"
 
 static char s_agent_ws_uri[2048];
+static char s_agent_auth_header[600];
 
-static void __url_encode(const char *src, char *dst, size_t dst_size)
+static int __agent_token_char_ok(char c)
 {
-    static const char hex[] = "0123456789ABCDEF";
-    size_t out = 0;
+    return ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.');
+}
 
-    if (!src || !dst || dst_size == 0) {
+static void __build_agent_auth_header(void)
+{
+    static char token[512];
+    int n;
+    int i;
+
+    memset(token, 0, sizeof(token));
+    s_agent_auth_header[0] = '\0';
+
+    n = bk_get_env_enhance(AI_TOKEN_KEY, token, sizeof(token) - 1);
+    if (n <= 0 || token[0] == '\0') {
         return;
     }
-    while (*src && out + 4 < dst_size) {
-        unsigned char c = (unsigned char)*src++;
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
-            dst[out++] = (char)c;
-        } else {
-            dst[out++] = '%';
-            dst[out++] = hex[c >> 4];
-            dst[out++] = hex[c & 0x0f];
+    token[sizeof(token) - 1] = '\0';
+
+    for (i = 0; token[i] != '\0'; i++) {
+        if (!__agent_token_char_ok(token[i])) {
+            LOGE("agent token contains invalid character, auth header not set\n");
+            return;
         }
     }
-    dst[out] = '\0';
+
+    n = snprintf(s_agent_auth_header, sizeof(s_agent_auth_header),
+                 "Authorization: Bearer %s\r\n", token);
+    if (n <= 0 || n >= (int)sizeof(s_agent_auth_header)) {
+        LOGE("agent auth header too long\n");
+        s_agent_auth_header[0] = '\0';
+        return;
+    }
+    LOGI("agent auth header: %d bytes\n", n);
 }
 
 static void __build_agent_ws_uri(void)
 {
     static char url[256];
-    static char token[512];
-    static char encoded[1600];
     const char *scheme = "ws://";
     const char *host;
+    char *query;
     size_t len;
     int n;
 
     memset(url, 0, sizeof(url));
-    memset(token, 0, sizeof(token));
-    memset(encoded, 0, sizeof(encoded));
 
     n = bk_get_env_enhance(AI_SERVER_URL_KEY, url, sizeof(url) - 1);
     if (n <= 0 || url[0] == '\0') {
@@ -441,11 +455,25 @@ static void __build_agent_ws_uri(void)
     }
     url[sizeof(url) - 1] = '\0';
 
+    /* Older configurations may still contain "?token=...".  The token is
+     * now sent in the Authorization header, so drop any query string. */
+    query = strchr(url, '?');
+    if (query) {
+        *query = '\0';
+    }
+
     host = url;
-    if (strncmp(host, "https://", 8) == 0) {
+    if (strncmp(host, "wss://", 6) == 0) {
+        scheme = "wss://";
+        host += 6;
+    } else if (strncmp(host, "ws://", 5) == 0) {
+        scheme = "ws://";
+        host += 5;
+    } else if (strncmp(host, "https://", 8) == 0) {
         scheme = "wss://";
         host += 8;
     } else if (strncmp(host, "http://", 7) == 0) {
+        scheme = "ws://";
         host += 7;
     }
 
@@ -457,16 +485,6 @@ static void __build_agent_ws_uri(void)
     snprintf(s_agent_ws_uri, sizeof(s_agent_ws_uri), "%s%.*s%s",
              scheme, (int)len, host,
              (len >= 3 && strncmp(host + len - 3, "/ws", 3) == 0) ? "" : "/ws");
-
-    n = bk_get_env_enhance(AI_TOKEN_KEY, token, sizeof(token) - 1);
-    if (n > 0 && token[0] != '\0') {
-        size_t used;
-        const char *sep = (strchr(host, '?') != NULL) ? "&" : "?";
-        __url_encode(token, encoded, sizeof(encoded));
-        used = strlen(s_agent_ws_uri);
-        snprintf(s_agent_ws_uri + used, sizeof(s_agent_ws_uri) - used,
-                 "%stoken=%s", sep, encoded);
-    }
     LOGI("agent ws uri: %s\r\n", s_agent_ws_uri);
 }
 
@@ -488,7 +506,9 @@ void beken_rtc_main(void)
 #endif
 	websocket_client_input_t websocket_cfg = {0};
 	__build_agent_ws_uri();
+	__build_agent_auth_header();
 	websocket_cfg.uri = s_agent_ws_uri;
+	websocket_cfg.headers = (s_agent_auth_header[0] != '\0') ? s_agent_auth_header : NULL;
 	websocket_cfg.ws_event_handler = rtc_websocket_event_handler;
 	audio_tras_register_tx_data_func(rtc_websocket_audio_send_data);
 	os_memcpy(&audio_info, &general_audio, sizeof(general_audio));

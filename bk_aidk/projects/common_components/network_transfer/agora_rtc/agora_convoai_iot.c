@@ -29,9 +29,26 @@
 
 #define AGORA_CODE_OK "200"
 
+/* The WSS client accepts ws:// and wss://, but the legacy HTTP helpers
+ * (/device, /agent/start, /firmware/update) need http(s)://.  Normalize
+ * the stored server URL before appending a path. */
+static void __normalize_http_base(char *url)
+{
+  char tmp[AGORA_CONVOAI_SERVER_URL_SIZE];
+
+  if (strncmp(url, "ws://", 5) == 0) {
+    os_snprintf(tmp, sizeof(tmp), "http://%s", url + 5);
+    os_snprintf(url, AGORA_CONVOAI_SERVER_URL_SIZE, "%s", tmp);
+  } else if (strncmp(url, "wss://", 6) == 0) {
+    os_snprintf(tmp, sizeof(tmp), "https://%s", url + 6);
+    os_snprintf(url, AGORA_CONVOAI_SERVER_URL_SIZE, "%s", tmp);
+  }
+}
+
 static void __get_convoai_config_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 {
   agora_convoai_server_url_read(url);
+  __normalize_http_base(url);
   int len = strlen(url);
   snprintf(url + len, AGORA_CONVOAI_SERVER_URL_SIZE - len, "%s", "/device");
 }
@@ -39,6 +56,7 @@ static void __get_convoai_config_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 static void __get_convoai_start_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 {
   agora_convoai_server_url_read(url);
+  __normalize_http_base(url);
   int len = strlen(url);
   snprintf(url + len, AGORA_CONVOAI_SERVER_URL_SIZE - len, "%s", "/agent/start");
 }
@@ -46,6 +64,7 @@ static void __get_convoai_start_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 static void __get_convoai_stop_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 {
   agora_convoai_server_url_read(url);
+  __normalize_http_base(url);
   int len = strlen(url);
   snprintf(url + len, AGORA_CONVOAI_SERVER_URL_SIZE - len, "%s", "/agent/stop");
 }
@@ -53,6 +72,7 @@ static void __get_convoai_stop_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 static void __get_convoai_ota_get_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 {
   agora_convoai_server_url_read(url);
+  __normalize_http_base(url);
   int len = strlen(url);
   snprintf(url + len, AGORA_CONVOAI_SERVER_URL_SIZE - len, "%s", "/firmware/update");
 }
@@ -60,6 +80,7 @@ static void __get_convoai_ota_get_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 static void __get_convoai_ota_result_report_url(char url[AGORA_CONVOAI_SERVER_URL_SIZE])
 {
   agora_convoai_server_url_read(url);
+  __normalize_http_base(url);
   int len = strlen(url);
   snprintf(url + len, AGORA_CONVOAI_SERVER_URL_SIZE - len, "%s", "/firmware/install-result");
 }
@@ -88,7 +109,7 @@ static int __https_get_request(const char *request_url, char *resp_buffer, int r
   }
 
   LOGI("web get URL=%s", request_url);
-  LOGI("web token=%s", convoai_request_token);
+  LOGI("web token set");
   webclient_header_fields_add(session, "Content-Type: application/json\r\n");
   webclient_header_fields_add(session, "Authorization: Bearer %s\r\n", convoai_request_token);
 
@@ -145,7 +166,7 @@ static int __https_post_request(const char *request_url, const char *post_body, 
 
   LOGI("web post URL=%s", request_url);
   LOGI("web post body=%s", post_body);
-  LOGI("web token=%s", convoai_request_token);
+  LOGI("web token set");
   webclient_header_fields_add(session, "Content-Length: %d\r\n", post_body_len);
   webclient_header_fields_add(session, "Content-Type: application/json\r\n");
   webclient_header_fields_add(session, "Authorization: Bearer %s\r\n", convoai_request_token);
@@ -269,7 +290,7 @@ agora_convoai_configs_resp_t* agora_convoai_configs_get(agora_convoai_configs_pa
   }
   err = 0;
 
-  LOGI("convoai get config success. appid=%s, token=%s, token_enable=%d, ts=%u", config->app_id, config->rtc_token, config->token_enable, config->timestamp);
+  LOGI("convoai get config success. appid=%s, token_enable=%d, ts=%u", config->app_id, config->token_enable, config->timestamp);
 
 L_EXIT:
   if (request_body) {

@@ -399,7 +399,7 @@ static const char s_index_html[] =
 "      <div class=\"card s12\"><h2>AI / 大模型配置<span class=\"tag\" id=\"aiTag\">-</span></h2>\n"
 "        <div class=\"grid\" style=\"gap:0 14px\">\n"
 "          <div class=\"field s6\"><label for=\"aiServer\">Agent 服务地址</label>\n"
-"            <input type=\"text\" id=\"aiServer\" maxlength=\"255\" placeholder=\"http://192.168.10.55:5001\" autocomplete=\"off\"></div>\n"
+"            <input type=\"text\" id=\"aiServer\" maxlength=\"255\" placeholder=\"http(s):// 或 ws(s)://，例如 https://agent.example.com\" autocomplete=\"off\"></div>\n"
 "          <div class=\"field s6\"><label for=\"aiToken\">设备 Token</label>\n"
 "            <div class=\"field pw\" style=\"margin:0\">\n"
 "              <input type=\"password\" id=\"aiToken\" maxlength=\"511\" placeholder=\"未设置\" autocomplete=\"off\">\n"

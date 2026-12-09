@@ -149,10 +149,13 @@ Invoke-RestMethod -Method Post -Uri http://192.168.10.56/api/led `
 
 网页“AI / 大模型配置”卡片可以修改：
 
-- **Agent 服务地址**：例如 `http://192.168.10.55:5001`，保存到 easyflash
-  `d_ai_server_url`；留空时固件回退到编译时的 `CONFIG_AGENT_SERVER_URL`。
+- **Agent 服务地址**：支持 `http://`、`https://`、`ws://`、`wss://` 四种写法，
+  例如 `https://agent.example.com`；保存到 easyflash `d_ai_server_url`。`http://`
+  会转成 `ws://`，`https://` 会转成 `wss://`；留空时固件回退到编译时的
+  `CONFIG_AGENT_SERVER_URL`。
 - **设备 Token**：保存到 easyflash `d_ai_token_id`；输入框留空表示保持原值，
-  勾选“清除”会清空。页面只显示“已配置/未配置”，不会回显 Token。
+  勾选“清除”会清空。页面只显示“已配置/未配置”，不会回显 Token。连接 WebSocket
+  时 Token 放在 `Authorization: Bearer <token>` 请求头里，不再拼进 URL。
 - **Agent 启动参数**：一段 JSON 对象，保存到 `d_ai_agent_params`，下次启动
   Agent 时合并进 `POST /agent/start` 的请求体，例如：
 

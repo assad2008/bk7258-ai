@@ -332,7 +332,8 @@ HTTP `/device` 保留一个兼容响应，让设备网页“测试连接”不�
 
 ### 5.6 安全
 
-- WebSocket URL 带 `?token=<device-token>`，服务端校验；
+- WebSocket Upgrade 用 `Authorization: Bearer <device-token>` 头，服务端同时兼容
+  `?token=<device-token>` query；固件支持 `ws://` 和 `wss://`；
 - 或校验 `hello.session.devId` 白名单；
 - 公网必须 `wss://`（Caddy/Nginx 反代）；
 - 日志不打印 API Key、完整 Token、原始音频。

@@ -267,7 +267,10 @@ static bool ai_url_valid(const char *url)
     if (len < 8 || len >= AGORA_CONVOAI_SERVER_URL_SIZE) {
         return false;
     }
-    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) {
+    if (strncmp(url, "http://", 7) != 0 &&
+        strncmp(url, "https://", 8) != 0 &&
+        strncmp(url, "ws://", 5) != 0 &&
+        strncmp(url, "wss://", 6) != 0) {
         return false;
     }
     for (i = 0; i < len; i++) {
@@ -388,7 +391,7 @@ static void handle_ai_config_post(int fd, const char *body)
     }
     if (!ai_url_valid(url_buf)) {
         cJSON_Delete(root);
-        send_json_error(fd, 400, "server_url must be http(s):// with no spaces");
+        send_json_error(fd, 400, "server_url must be http(s):// or ws(s):// with no spaces");
         return;
     }
 
@@ -1607,6 +1610,15 @@ static void handle_ai_voice_test(int fd)
     if (server[0] == 0) {
         send_json_error(fd, 400, "agent server not configured");
         return;
+    }
+    if (strncmp(server, "ws://", 5) == 0) {
+        char http_server[AGORA_CONVOAI_SERVER_URL_SIZE];
+        snprintf(http_server, sizeof(http_server), "http://%s", server + 5);
+        snprintf(server, sizeof(server), "%s", http_server);
+    } else if (strncmp(server, "wss://", 6) == 0) {
+        char https_server[AGORA_CONVOAI_SERVER_URL_SIZE];
+        snprintf(https_server, sizeof(https_server), "https://%s", server + 6);
+        snprintf(server, sizeof(server), "%s", https_server);
     }
     if (strncmp(server, "http://", 7) != 0) {
         send_json_error(fd, 400, "voice test requires http:// agent server");
