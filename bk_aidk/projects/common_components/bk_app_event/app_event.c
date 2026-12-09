@@ -413,6 +413,22 @@ static bk_err_t app_play_prompt_tone(app_evt_type_t event)
 }
 #endif
 
+bk_err_t app_play_prompt_tone_file(const char *path)
+{
+#if CONFIG_AUD_INTF_SUPPORT_PROMPT_TONE
+    prompt_tone_url_info_t info = {0};
+
+    if (!path || !path[0]) {
+        return BK_FAIL;
+    }
+    info.url = (char *)path;
+    return bk_aud_intf_voc_play_prompt_tone(&info);
+#else
+    (void)path;
+    return BK_FAIL;
+#endif
+}
+
 #if CONFIG_OTA_DISPLAY_PICTURE_DEMO
 extern bk_err_t audio_turn_on(void);
 bk_err_t bk_ota_reponse_state_to_audio(int ota_state)

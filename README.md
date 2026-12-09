@@ -31,7 +31,7 @@
   - 左屏：城市、天气图标、天气文字、`最低℃至最高℃`、湿度；
   - 右屏：时钟（冒号闪烁）、日期、星期、农历。
   - 开机联网自动显示；天气每 30 分钟静默刷新，AI/动画占用屏幕时不抢占。
-- **HTTP 配置服务**（端口 80）：状态、Wi-Fi、音量、OTA、重启、访问令牌、AI 配置（音色/语速/音量/人设/模型/思考）、屏幕文字、天气/城市、指示灯、文件写入。
+- **HTTP 配置服务**（端口 80）：状态、Wi-Fi、音量、OTA、重启、访问令牌、AI 配置（音色/语速/音量/人设/模型/思考、AI 自检、语音测试）、屏幕文字、天气/城市、指示灯、文件写入。
 - **摄像头预览**（端口 8081）：`/snapshot` JPEG、`/stream` MJPEG（640×480，约 5 fps），与 Agora 共享摄像头。
 - **取消 3 分钟待机深睡**：空闲不再进入深度睡眠，网络错误/配网的 5 分钟倒计时保留。
 - **音量默认 10/10**，保存于工厂配置，OTA 后保留。
@@ -167,7 +167,8 @@ Invoke-RestMethod -Method Post -Uri http://<板子IP>/api/ota `
 | POST | `/api/reboot` | 重启 |
 | POST | `/api/token` | 设置 / 清除访问令牌 |
 | GET/POST | `/api/ai/config` | Agent 地址、Token、语音配置（音色/语速/音量/人设/模型/思考） |
-| POST | `/api/ai/test` | 测试 Agent 服务与 Token |
+| POST | `/api/ai/test` | 检测 Agent 地址、Token、ASR/TTS、LLM 配置 |
+| POST | `/api/ai/voice-test` | 从 Agent 服务端合成测试语音并在扬声器播放 |
 | POST | `/api/ai/stop` | 停止当前 AI 会话 |
 | GET/POST | `/api/display/text` | 双屏文字 |
 | GET | `/api/display/weather` | 刷新天气页 |
@@ -191,6 +192,13 @@ Invoke-RestMethod -Method Post -Uri http://<板子IP>/api/ota `
 - 思考模式：默认关闭，降低首句延迟。
 
 保存后存在 easyflash 的 `d_ai_agent_params`，唤醒连上 WebSocket 后作为 `agent.config` 发给 Agent 服务端，服务端写入 `data/agent_settings.json`。保存后**下次唤醒**生效。
+
+板子网页还提供两个自检按钮：
+
+- 检测 AI 配置：校验服务地址、Token、ASR/TTS、LLM，并显示当前音色和思考模式；
+- 测试语音：从服务端合成一句测试话并在扬声器播放，建议先停止 AI 会话。
+
+这两个自检请求都使用 POST，设备 Token 放在 `Authorization: Bearer` 头里；测试语音的请求体还会带上板子当前保存的音色、语速和音量。
 
 服务端另保留 `/admin` 页面用于试听音色和调试，用 `agent_server/.env` 的 `ADMIN_TOKEN` 登录；日常不需要打开。
 

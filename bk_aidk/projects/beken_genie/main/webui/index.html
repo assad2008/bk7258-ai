@@ -421,10 +421,12 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;bac
         <label class="inline"><input type="checkbox" id="aiThinking"> 开启模型思考模式（更慢；默认关闭）</label>
         <div class="btns">
           <button class="btn" id="btnAiSave">保存配置</button>
-          <button class="btn ghost" id="btnAiTest">测试连接</button>
+          <button class="btn ghost" id="btnAiCheck">检测 AI 配置</button>
+          <button class="btn ghost" id="btnAiVoice">测试语音</button>
           <button class="btn ghost" id="btnAiStop">停止 AI 会话</button>
         </div>
         <p class="hint" id="aiStatus">读取中…</p>
+        <p class="hint">检测 AI 配置会校验服务地址、Token、ASR/TTS、LLM；测试语音会从服务端合成一句测试话并播放，建议先停止 AI 会话。</p>
         <p class="hint">音色 / 语速 / 人设 / 思考模式保存在板子，唤醒时自动发送给 Agent 服务。保存后<b>下次唤醒</b>生效；API Key 只放在服务端。</p>
       </div>
     </div>
@@ -962,13 +964,28 @@ $('btnAiSave').onclick=function(){
 $('aiSpeed').addEventListener('input',aiSyncLabels);
 $('aiVolume').addEventListener('input',aiSyncLabels);
 $('aiPersona').addEventListener('input',aiSyncLabels);
-$('btnAiTest').onclick=function(){
+$('btnAiCheck').onclick=function(){
   var self=this;
-  $('aiStatus').textContent='正在连接 Agent 服务…';
+  $('aiStatus').textContent='正在检测 AI 配置...';
   busy(self,function(){return api('/api/ai/test',{method:'POST',body:'{}',timeout:15000})}).then(function(j){
-    $('aiStatus').textContent='连接成功 · App ID '+(j.app_id||'-')+' · RTC Token '+(j.token_enable?'启用':'未启用');
-    toast('Agent 服务连接成功');
-  }).catch(function(e){$('aiStatus').textContent='连接失败: '+e.message;toast('Agent 服务连接失败: '+e.message,'err')});
+    var parts=[];
+    parts.push(j.token_enable?'Token 有效':'Token 未启用');
+    parts.push(j.nls_configured?'ASR/TTS 正常':'ASR/TTS 未配置');
+    parts.push(j.llm_configured?'LLM 正常':'LLM 未配置');
+    if(j.voice)parts.push('音色 '+j.voice);
+    parts.push(j.thinking?'思考开':'思考关');
+    $('aiStatus').textContent='AI 配置: '+parts.join('，');
+    var ok=j.token_enable&&j.nls_configured&&j.llm_configured;
+    toast(ok?'AI 配置正常':'AI 配置不完整，请检查服务端');
+  }).catch(function(e){$('aiStatus').textContent='检测失败: '+e.message;toast('AI 配置检测失败: '+e.message,'err')});
+};
+$('btnAiVoice').onclick=function(){
+  var self=this;
+  $('aiStatus').textContent='正在下载测试语音...';
+  busy(self,function(){return api('/api/ai/voice-test',{method:'POST',body:'{}',timeout:30000})}).then(function(j){
+    $('aiStatus').textContent=j.msg||'测试语音已开始播放';
+    toast('测试语音已开始播放，请听扬声器');
+  }).catch(function(e){$('aiStatus').textContent='语音测试失败: '+e.message;toast('语音测试失败: '+e.message,'err')});
 };
 $('btnAiStop').onclick=function(){
   run(this,function(){return api('/api/ai/stop',{method:'POST',body:'{}'})},'AI 会话已停止')

@@ -80,6 +80,7 @@ static inline const char *app_emotion_2_avi_file(app_emotion_t emotion)
 
 void app_event_init(void);
 bk_err_t app_event_send_msg(uint32_t event, uint32_t param);
+bk_err_t app_play_prompt_tone_file(const char *path);
 
 typedef struct
 {

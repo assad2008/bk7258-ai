@@ -183,7 +183,7 @@ agora_convoai_configs_resp_t* agora_convoai_configs_get(agora_convoai_configs_pa
   char *request_body = NULL;
   char *resp_body = NULL;
   char *request_url = NULL;
-  cJSON *root = NULL, *app_id = NULL, *token = NULL;
+  cJSON *root = NULL, *app_id = NULL, *token = NULL, *voice = NULL, *model = NULL;
   agora_convoai_configs_resp_t *config = NULL;
   int try_cnt = 2;
 
@@ -249,11 +249,24 @@ agora_convoai_configs_resp_t* agora_convoai_configs_get(agora_convoai_configs_pa
     LOGE("alloc memory failed.");
     goto L_EXIT;
   }
+  memset(config, 0, sizeof(*config));
 
   os_snprintf(config->app_id, sizeof(config->app_id), "%s", app_id->valuestring);
   os_snprintf(config->rtc_token, sizeof(config->rtc_token), "%s", token->valuestring);
   config->token_enable = (config->rtc_token[0] != '\0' && 0 != strcmp(config->app_id, config->rtc_token));
   config->timestamp = rtos_get_time();
+  config->configured = cJSON_IsTrue(cJSON_GetObjectItem(root, "configured"));
+  config->nls_configured = cJSON_IsTrue(cJSON_GetObjectItem(root, "nls_configured"));
+  config->llm_configured = cJSON_IsTrue(cJSON_GetObjectItem(root, "llm_configured"));
+  config->thinking = cJSON_IsTrue(cJSON_GetObjectItem(root, "thinking"));
+  voice = cJSON_GetObjectItem(root, "voice");
+  model = cJSON_GetObjectItem(root, "model");
+  if (cJSON_IsString(voice) && voice->valuestring) {
+    os_snprintf(config->voice, sizeof(config->voice), "%s", voice->valuestring);
+  }
+  if (cJSON_IsString(model) && model->valuestring) {
+    os_snprintf(config->model, sizeof(config->model), "%s", model->valuestring);
+  }
   err = 0;
 
   LOGI("convoai get config success. appid=%s, token=%s, token_enable=%d, ts=%u", config->app_id, config->rtc_token, config->token_enable, config->timestamp);

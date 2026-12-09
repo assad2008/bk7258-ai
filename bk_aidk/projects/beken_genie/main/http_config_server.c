@@ -458,7 +458,13 @@ static void handle_ai_test(int fd)
     agora_convoai_configs_param_t param;
     agora_convoai_configs_resp_t *resp;
     cJSON *root;
+    cJSON *cfg = NULL;
+    cJSON *item;
     char *out;
+    char params[AGORA_CONVOAI_AGENT_PARAMS_SIZE];
+    const char *voice;
+    const char *model;
+    bool thinking;
 
     memset(&param, 0, sizeof(param));
     strncpy(param.channel_name, "*", sizeof(param.channel_name) - 1);
@@ -471,8 +477,34 @@ static void handle_ai_test(int fd)
         return;
     }
 
+    /* Prefer the settings saved on the board, because agent.config is only
+     * sent on the next wake-up; the server runtime may still be one step
+     * behind when the user clicks the test button. */
+    voice = resp->voice;
+    model = resp->model;
+    thinking = resp->thinking;
+    agora_convoai_agent_params_read(params);
+    cfg = cJSON_Parse(params);
+    if (cfg) {
+        item = cJSON_GetObjectItem(cfg, "voice");
+        if (cJSON_IsString(item) && item->valuestring[0]) {
+            voice = item->valuestring;
+        }
+        item = cJSON_GetObjectItem(cfg, "llm_model");
+        if (cJSON_IsString(item) && item->valuestring[0]) {
+            model = item->valuestring;
+        }
+        item = cJSON_GetObjectItem(cfg, "thinking");
+        if (cJSON_IsBool(item)) {
+            thinking = cJSON_IsTrue(item);
+        }
+    }
+
     root = cJSON_CreateObject();
     if (!root) {
+        if (cfg) {
+            cJSON_Delete(cfg);
+        }
         psram_free(resp);
         send_json_error(fd, 500, "out of memory");
         return;
@@ -480,8 +512,17 @@ static void handle_ai_test(int fd)
     cJSON_AddBoolToObject(root, "ok", 1);
     cJSON_AddStringToObject(root, "app_id", resp->app_id);
     cJSON_AddBoolToObject(root, "token_enable", resp->token_enable);
+    cJSON_AddBoolToObject(root, "configured", resp->configured);
+    cJSON_AddBoolToObject(root, "nls_configured", resp->nls_configured);
+    cJSON_AddBoolToObject(root, "llm_configured", resp->llm_configured);
+    cJSON_AddBoolToObject(root, "thinking", thinking);
+    cJSON_AddStringToObject(root, "voice", voice);
+    cJSON_AddStringToObject(root, "model", model);
     out = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
+    if (cfg) {
+        cJSON_Delete(cfg);
+    }
     psram_free(resp);
     if (!out) {
         send_json_error(fd, 500, "out of memory");
@@ -1342,8 +1383,11 @@ static int parse_http_url(const char *url, char *host, int host_size,
     return 0;
 }
 
-static int http_fetch_to_vfs(const char *url, const char *vfs_path,
-                             char *err, int err_size)
+static int http_fetch_to_vfs_ex(const char *method, const char *url,
+                                const char *token,
+                                const char *body, int body_len,
+                                const char *vfs_path,
+                                char *err, int err_size)
 {
     char host[64];
     const char *path;
@@ -1353,7 +1397,7 @@ static int http_fetch_to_vfs(const char *url, const char *vfs_path,
     struct timeval tv;
     int fd = -1;
     int vfd = -1;
-    char req[256];
+    char req[1024];
     static char buf[1024];
     static char header[1024];
     int header_len = 0;
@@ -1393,12 +1437,31 @@ static int http_fetch_to_vfs(const char *url, const char *vfs_path,
     tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-    snprintf(req, sizeof(req),
-             "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
-             path, host);
-    if (send(fd, req, (int)strlen(req), 0) != (int)strlen(req)) {
-        snprintf(err, err_size, "send request failed");
-        goto out;
+    if (body && body_len > 0) {
+        snprintf(req, sizeof(req),
+                 "%s %s HTTP/1.0\r\n"
+                 "Host: %s\r\n"
+                 "Authorization: Bearer %s\r\n"
+                 "Content-Type: application/json\r\n"
+                 "Content-Length: %d\r\n"
+                 "Connection: close\r\n\r\n",
+                 method, path, host, token ? token : "", body_len);
+        if (send(fd, req, (int)strlen(req), 0) != (int)strlen(req)) {
+            snprintf(err, err_size, "send request failed");
+            goto out;
+        }
+        if (send(fd, body, body_len, 0) != body_len) {
+            snprintf(err, err_size, "send body failed");
+            goto out;
+        }
+    } else {
+        snprintf(req, sizeof(req),
+                 "%s %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                 method, path, host);
+        if (send(fd, req, (int)strlen(req), 0) != (int)strlen(req)) {
+            snprintf(err, err_size, "send request failed");
+            goto out;
+        }
     }
 
     while (header_len < (int)sizeof(header) - 1) {
@@ -1505,8 +1568,8 @@ static void handle_fs_fetch_post(int fd, const char *body)
         return;
     }
 
-    if (http_fetch_to_vfs(url->valuestring, path->valuestring,
-                          err, sizeof(err)) != 0) {
+    if (http_fetch_to_vfs_ex("GET", url->valuestring, NULL, NULL, 0,
+                             path->valuestring, err, sizeof(err)) != 0) {
         cJSON_Delete(root);
         send_json_error(fd, 502, err);
         return;
@@ -1514,6 +1577,47 @@ static void handle_fs_fetch_post(int fd, const char *body)
 
     cJSON_Delete(root);
     send_json_msg(fd, 200, true, "文件已写入 SD NAND");
+}
+
+static void handle_ai_voice_test(int fd)
+{
+    char server[AGORA_CONVOAI_SERVER_URL_SIZE];
+    char token[AGORA_CONVOAI_REQUEST_TOKEN_SIZE];
+    char url[AGORA_CONVOAI_SERVER_URL_SIZE + 64];
+    char params[AGORA_CONVOAI_AGENT_PARAMS_SIZE];
+    const char *body;
+    char err[96];
+    size_t len;
+
+    agora_convoai_server_url_read(server);
+    agora_convoai_request_token_persistence_read(token);
+    if (server[0] == 0) {
+        send_json_error(fd, 400, "agent server not configured");
+        return;
+    }
+    if (strncmp(server, "http://", 7) != 0) {
+        send_json_error(fd, 400, "voice test requires http:// agent server");
+        return;
+    }
+    len = strlen(server);
+    while (len > 0 && server[len - 1] == '/') {
+        server[--len] = 0;
+    }
+    snprintf(url, sizeof(url), "%s/device/voice-test", server);
+
+    agora_convoai_agent_params_read(params);
+    body = (params[0] == '{') ? params : "{}";
+
+    if (http_fetch_to_vfs_ex("POST", url, token, body, (int)strlen(body),
+                             "/voice_test.wav", err, sizeof(err)) != 0) {
+        send_json_error(fd, 502, err);
+        return;
+    }
+    if (app_play_prompt_tone_file("/voice_test.wav") != BK_OK) {
+        send_json_error(fd, 500, "play test voice failed");
+        return;
+    }
+    send_json_msg(fd, 200, true, "测试语音已开始播放，请确认扬声器有声音");
 }
 
 /* ------------------------------------------------------------------ */
@@ -1750,6 +1854,10 @@ static void http_handle_client(int fd, const struct sockaddr_in *peer)
         }
         if (strcmp(path, "/api/ai/test") == 0) {
             handle_ai_test(fd);
+            return;
+        }
+        if (strcmp(path, "/api/ai/voice-test") == 0) {
+            handle_ai_voice_test(fd);
             return;
         }
         if (strcmp(path, "/api/ai/stop") == 0) {

@@ -29,6 +29,13 @@ typedef struct {
   char rtc_token[512];
   bool token_enable;
   uint32_t timestamp;
+  /* Optional AI self-check fields returned by the self-hosted agent. */
+  bool configured;
+  bool nls_configured;
+  bool llm_configured;
+  bool thinking;
+  char voice[32];
+  char model[64];
 } agora_convoai_configs_resp_t;
 
 typedef struct {

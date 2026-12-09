@@ -399,7 +399,16 @@ https://agent.example.com  -> wss://agent.example.com/ws?token=...
 `http_config_server.c` 的 `handle_ai_stop()` 在 `CONFIG_BK_WSS_TRANS` 下调用
 `beken_rtc_stop()`。
 
-### 8.5 构建
+### 8.5 设备自检
+
+- `POST /device` 除兼容字段外，还返回 `configured`、`nls_configured`、`llm_configured`、
+  `voice`、`thinking`、`model`，供板子网页“检测 AI 配置”使用；Token 放在
+  `Authorization: Bearer <token>` 头里。
+- `POST /device/voice-test`（同样用 Authorization 头）请求体可带板子保存的
+  `voice`、`speech_rate`、`volume`；用指定音色合成一句测试话并返回 WAV，板子下载到
+  SD NAND 后通过扬声器播放，对应“测试语音”。
+
+### 8.6 构建
 
 ```bash
 cd bk_aidk
