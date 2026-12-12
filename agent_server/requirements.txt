@@ -6,5 +6,7 @@ python-dotenv>=1.0,<2.0
 websockets>=12,<16
 # Chinese lunar calendar used by the get_lunar_date tool.
 lunardate>=0.2.2
+# Ed25519 JWT signing for QWeather (和风天气) weather lookups.
+cryptography>=42,<50
 # Time-zone database for Windows/containers that do not ship system tzdata.
 tzdata>=2024.1

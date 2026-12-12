@@ -6,6 +6,7 @@ import logging
 import struct
 import time
 from dataclasses import dataclass, field
+from uuid import uuid4
 
 from .intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
 from .protocol import (
@@ -23,6 +24,7 @@ from .protocol import (
 )
 from .runtime_settings import RuntimeSettingsError
 from .settings import Settings
+from .tools import ToolContext
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +143,7 @@ class ConnectionSession:
     websocket: object
     pipeline: AgentPipeline
     device_id: str = "unknown"
+    session_key: str = field(default_factory=lambda: uuid4().hex)
     vad: object = None
     history: list[dict] = field(default_factory=list)
     sequence: int = 0
@@ -216,6 +219,10 @@ class ConnectionSession:
         finally:
             self._closed = True
             await self.cancel_tasks()
+            if self.pipeline.tools is not None:
+                clear = getattr(self.pipeline.tools, "clear_session", None)
+                if clear is not None:
+                    clear(self.session_key)
             if self.pipeline.store is not None and self._session_row is not None:
                 try:
                     self.pipeline.store.end(self._session_row)
@@ -499,10 +506,17 @@ class ConnectionSession:
             reasoning: str | None = None
             try:
                 if tool_specs:
+                    async def run_tool(name: str, arguments: str | dict | None):
+                        return await tools.execute(
+                            name,
+                            arguments,
+                            ToolContext(session_key=self.session_key),
+                        )
+
                     answer = await self.pipeline.llm.chat_with_tools(
                         messages,
                         tool_specs,
-                        tools.execute,
+                        run_tool,
                         activity_callback=self.ping_activity,
                     )
                     reply = answer.text

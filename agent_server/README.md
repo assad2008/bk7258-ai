@@ -12,7 +12,7 @@ Python Agent Server（本目录）
         │  VAD
         ├─ 阿里云一句话识别（ASR）
         ├─ 通义千问 / DeepSeek（LLM）
-        │     └─ 工具：日期时间 / 农历 / 天气 / DeepSeek 联网搜索
+        │     └─ 工具：日期时间 / 农历 / 天气 / 空气质量 / 生活指数 / 预警 / 计算 / 节气 / 节假日 / 诗词成语故事 / 数学口算 / 联网搜索
         └─ 阿里云语音合成（TTS，PCM 16k）
         │  WebSocket binary
         ▼
@@ -290,15 +290,23 @@ http://<服务器IP>:<端口>/admin
 `.env` 的初始值。`ADMIN_TOKEN` 为空时后台 API 会被禁用（403）。板子下一次唤醒时
 会用它自己的配置覆盖服务端设置。
 
-### 6.2 工具调用（日期 / 农历 / 天气 / 联网搜索）
+### 6.2 工具调用（日期 / 农历 / 天气 / 计算 / 节气 / 节假日 / 诗词成语故事 / 数学口算 / 联网搜索）
 
-服务端注册了 4 个 function calling 工具，由模型根据用户问题决定是否调用：
+服务端最多注册 12 个 function calling 工具（基础 8 个，和风天气 3 个，联网搜索 1 个，均按配置启用）：
 
 | 工具 | 作用 | 数据来源 |
 |------|------|----------|
-| `get_current_datetime` | 当前日期、时间、星期、时区 | 服务器时钟 + `AGENT_TIMEZONE` |
+| `get_current_datetime` | 当前日期、时间、星期、时区；支持城市或 IANA 时区 | 服务器时钟 + `AGENT_TIMEZONE` |
 | `get_lunar_date` | 公历转农历、干支生肖、传统节日 | `lunardate`（1900–2099） |
-| `get_weather` | 当前天气 + 未来 3 天预报 | 和风天气（配 Key 时）或 Open-Meteo（免 Key） |
+| `calculate` | 数学表达式、单位换算 | 本地安全 AST 求值 + 单位表 |
+| `get_solar_term` | 二十四节气日期和时间 | 本地天文计算（UTC+8） |
+| `get_holiday` | 法定节假日、调休上班、放假天数 | 内置国务院 2026–2027 安排 |
+| `get_culture_content` | 古诗词、成语故事、睡前故事 | 本地语料库 `app/culture_data/*.json` |
+| `math_quiz` | 数学口算游戏：出题、判题、计分 | 本地出题，按 WSS 会话保存状态 |
+| `get_weather` | 当前天气 + 未来 3 天预报 | 和风天气（配 API Key 或 JWT 时）或 Open-Meteo（免 Key） |
+| `get_air_quality` | AQI、污染等级、主要污染物、PM2.5 | 和风天气 `/v7/air/now`（需凭据） |
+| `get_life_index` | 穿衣、紫外线、运动、感冒等生活指数 | 和风天气 `/v7/indices/1d`（需凭据） |
+| `get_weather_warning` | 当前生效的暴雨/高温/大风等预警 | 和风天气 `/v7/warning/now`（需凭据） |
 | `web_search` | 联网搜索实时信息 | DeepSeek Search API |
 
 说明：
@@ -307,14 +315,33 @@ http://<服务器IP>:<端口>/admin
 - 一次用户语音可能需要多轮 LLM 请求（工具调用 + 最终回答）。
   `AGENT_TOOL_MAX_ROUNDS=3` 控制最多请求几次，最后一轮会强制 `tool_choice=none`
   直接回答，避免无限调用工具。
-- 天气默认使用 Open-Meteo，无需 Key。国内部署更稳可以在
-  [和风天气控制台](https://console.qweather.com/)创建 API KEY 凭据：
+- `calculate` 使用 AST 白名单求值，不会执行任意代码；支持四则运算、乘方、开方、三角函数（弧度）、对数、阶乘等，单位换算支持长度、重量、温度、面积、体积、速度、时间、数据量和压力，并接受中文单位名（公里、斤、摄氏度、GB 等）。
+- `get_solar_term` 用天文公式计算 1900–2100 年的二十四节气（UTC+8，误差约几分钟）；不传年份时额外返回今天所处节气和下一个节气。
+- `get_holiday` 内置国务院 2026–2027 年节假日和调休安排，支持按年份或日期查询；数据是静态表，每年通知发布后需要更新 `app/cn_holidays.py`。
+- `get_culture_content` 的 `kind` 取 `poem` / `idiom` / `story`，可按 `title`、`author`（仅诗词）或 `keyword` 查找；都不传时随机推荐，并避免最近 4 条重复。语料在 `app/culture_data/`：`poems.json`（76 首，含 50 首从《唐诗三百首》挑选的五绝/七绝）、`idioms.json`（70 个成语故事）、`stories.json`（12 个原创睡前故事），按现有字段追加 JSON 即可扩充，无需改代码。古诗为公版作品，成语故事和睡前故事为本项目原创短文。
+- `math_quiz` 按 WebSocket 会话保存状态（`ToolContext.session_key`），默认每局 5 题、`easy/mixed`；支持 `start/answer/next/stop/status`。答对自动下一题，答错一次给提示，第二次公布答案；答案只保存在服务端，支持阿拉伯数字和中文数字（`15`、`十五`），会话结束时自动清理。难度：`easy` 1–2 年级、`medium` 3–4 年级、`hard` 5–6 年级；题型：`add/sub/mul/div/mixed`。
+- 天气默认使用 Open-Meteo，无需 Key。国内部署更稳可以配置
+  [和风天气](https://console.qweather.com/) 的项目凭据，支持两种认证方式：
   ```dotenv
+  # 方式一：API KEY
   QWEATHER_API_KEY=...
   QWEATHER_API_HOST=devapi.qweather.com
+
+  # 方式二：Ed25519 JWT（kid / ProjectID / PKCS#8 私钥，支持 PEM 或纯 Base64）
+  QWEATHER_API_HOST=abcxyz.qweatherapi.com
+  QWEATHER_KID=...
+  QWEATHER_PROJECT_ID=...
+  QWEATHER_PRIVATE_KEY=...
+  QWEATHER_TOKEN_TTL=3600
   ```
-  服务端用 `X-QW-Api-Key` 请求头认证；不要同时配置 JWT。和风天气失败时会自动
+  服务端 JWT 模式用私钥本地签发 token 并以 `Authorization: Bearer` 发送，
+  token 会缓存到过期前 60 秒自动续签；API KEY 模式用 `X-QW-Api-Key` 请求头。
+  JWT 凭据优先于 API KEY，两者都未配置时用 Open-Meteo。和风天气失败时会自动
   回退到 Open-Meteo。
+- `get_air_quality`、`get_life_index`、`get_weather_warning` 只在和风天气凭据配置后
+  注册；三者复用 `get_weather` 的城市查询缓存（12 小时），空气质量/预警缓存 10 分钟，
+  生活指数缓存 30 分钟。`get_life_index` 的 `types` 支持 1–16，不传默认
+  `1,2,3,5,9`（运动、洗车、穿衣、紫外线、感冒）。
 - 联网搜索使用 DeepSeek 官方 Search API
   （`POST https://api.deepseek.com/v1/tools/search`）。`LLM_PROVIDER=deepseek`
   时自动复用 `LLM_API_KEY`；如果 LLM 走代理或使用其他模型，单独配置：
@@ -525,8 +552,12 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | `AGENT_DEFAULT_CITY` | `西安` | 天气工具默认城市 |
 | `AGENT_TOOL_TIMEOUT` | 12 | 单个工具 HTTP 请求超时（秒） |
 | `AGENT_TOOL_MAX_ROUNDS` | 3 | 每轮用户语音最多几次 LLM 请求（工具轮 + 最终回答） |
-| `QWEATHER_API_KEY` | 空 | 和风天气 API KEY；为空用 Open-Meteo |
-| `QWEATHER_API_HOST` | `devapi.qweather.com` | 和风天气 API Host，可用专属 Host |
+| `QWEATHER_API_KEY` | 空 | 和风天气 API KEY（`X-QW-Api-Key`）；为空用 Open-Meteo |
+| `QWEATHER_API_HOST` | `devapi.qweather.com` | 和风天气 API Host，可用项目专属 Host |
+| `QWEATHER_KID` | 空 | 和风天气 JWT KeyID（控制台上传公钥后获取） |
+| `QWEATHER_PROJECT_ID` | 空 | 和风天气 JWT ProjectID（sub） |
+| `QWEATHER_PRIVATE_KEY` | 空 | Ed25519 PKCS#8 私钥，PEM 或纯 Base64 |
+| `QWEATHER_TOKEN_TTL` | 3600 | 本地签发的 JWT 有效期（秒，最长 86400） |
 | `WEB_SEARCH` | 1 | 是否启用 DeepSeek 联网搜索工具 |
 | `DEEPSEEK_SEARCH_API_KEY` | 空 | 独立搜索 Key；DeepSeek LLM 默认复用 `LLM_API_KEY` |
 | `DEEPSEEK_SEARCH_URL` | `https://api.deepseek.com/v1/tools/search` | DeepSeek Search API 地址 |
@@ -557,7 +588,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | TTS 返回 JSON | 看错误码；发音人/文本长度/TTS 权限 |
 | 设备播放卡顿 | 服务端是否保持约 300–500 ms 预缓冲（`TTS_PREBUFFER_MS`/`TTS_BUFFER_LOW_MS`）；网络抖动；降低 TTS 语速或换更短回复 |
 | 首响太慢 | 后台关闭模型思考；本地 ASR 换 small；LLM 换 qwen-turbo/DeepSeek；TTS 文本拆短 |
-| 天气查不到 | 服务端能否访问 Open-Meteo；城市名是否准确；配置了 `QWEATHER_API_KEY` 时检查 Key/API Host，失败会自动回退 |
+| 天气查不到 | 服务端能否访问和风天气专属 Host / Open-Meteo；城市名是否准确；配置了和风天气时检查 API Key 或 JWT 的 kid/sub/私钥，失败会自动回退 |
 | 联网搜索返回 401/402/429 | DeepSeek Search API Key 无效、余额不足或请求过快；检查 `DEEPSEEK_SEARCH_API_KEY`，DeepSeek LLM 默认复用 `LLM_API_KEY` |
 | 工具调用很多、回复变慢 | 降低 `AGENT_TOOL_MAX_ROUNDS`；关闭思考模式；或设 `AGENT_TOOLS=0` 完全关闭工具 |
 | 后台打不开 / 401 / 403 | `/admin` 用服务器 IP:端口；Token 是 `.env` 的 `ADMIN_TOKEN`；为空时后台 API 禁用 |

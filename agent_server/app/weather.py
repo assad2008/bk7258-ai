@@ -2,9 +2,11 @@
 
 Two providers are supported:
 
-* QWeather (和风天气) when ``QWEATHER_API_KEY`` is configured.  The API key is
-  sent in the ``X-QW-Api-Key`` header and the host can be pointed at a
-  dedicated QWeather API host.
+* QWeather (和风天气) when credentials are configured.  Either an API key
+  (``QWEATHER_API_KEY``, sent in the ``X-QW-Api-Key`` header) or an Ed25519 JWT
+  (``QWEATHER_KID`` + ``QWEATHER_PROJECT_ID`` + ``QWEATHER_PRIVATE_KEY``, sent as
+  ``Authorization: Bearer``) can be used; the host can be pointed at the
+  project's dedicated QWeather API host.
 * Open-Meteo by default.  It needs no key and is good enough for a toy; QWeather
   is preferred when configured because it is faster and more reliable from
   mainland China.
@@ -22,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from .qweather_auth import QWeatherJwtAuth
 from .settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -163,15 +166,52 @@ class WeatherService:
         self._owns_client = client is None
         self._cache: dict[str, tuple[float, dict]] = {}
         self._cache_ttl = 300.0
+        self._aux_cache: dict[str, tuple[float, dict]] = {}
+        self._qweather_jwt: QWeatherJwtAuth | None = None
+        if (
+            settings.qweather_private_key
+            and settings.qweather_kid
+            and settings.qweather_project_id
+        ):
+            try:
+                self._qweather_jwt = QWeatherJwtAuth(
+                    settings.qweather_private_key,
+                    settings.qweather_kid,
+                    settings.qweather_project_id,
+                    settings.qweather_token_ttl,
+                )
+            except ValueError as exc:
+                logger.warning("QWeather JWT disabled: %s", exc)
 
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
 
+    # ------------------------------------------------------------------
+    # Cache helpers
+    # ------------------------------------------------------------------
+    def _aux_get(self, key: str) -> dict | None:
+        item = self._aux_cache.get(key)
+        if item is None:
+            return None
+        expires_at, value = item
+        if time.monotonic() >= expires_at:
+            self._aux_cache.pop(key, None)
+            return None
+        return value
+
+    def _aux_put(self, key: str, value: dict, ttl: float) -> None:
+        if len(self._aux_cache) >= 64:
+            self._aux_cache.clear()
+        self._aux_cache[key] = (time.monotonic() + ttl, value)
+
+    @staticmethod
+    def _city_name(city: str | None, default: str) -> str:
+        name = (city or default or "西安").strip()
+        return name or "西安"
+
     async def get_weather(self, city: str | None = None, days: int = 2) -> dict:
-        city = (city or self._settings.default_city or "西安").strip()
-        if not city:
-            city = "西安"
+        city = self._city_name(city, self._settings.default_city)
         try:
             days = int(days or 2)
         except (TypeError, ValueError):
@@ -185,7 +225,7 @@ class WeatherService:
             return cached[1]
 
         result: dict | None = None
-        if self._settings.qweather_api_key:
+        if self._qweather_jwt is not None or self._settings.qweather_api_key:
             try:
                 result = await self._fetch_qweather(city, days)
             except Exception as exc:
@@ -199,6 +239,156 @@ class WeatherService:
         self._cache[cache_key] = (time.monotonic(), result)
         return result
 
+    async def get_air_quality(self, city: str | None = None) -> dict:
+        """Current AQI and pollutants (QWeather only)."""
+        city = self._city_name(city, self._settings.default_city)
+        cache_key = f"air|{city.lower()}"
+        cached = self._aux_get(cache_key)
+        if cached is not None:
+            logger.info("air quality cache hit: %s", city)
+            return cached
+
+        location = await self._qweather_location(city)
+        data = await self._get_json(
+            f"{self._qweather_host()}/v7/air/now",
+            params={"location": str(location.get("id") or ""), "lang": "zh"},
+            headers=self._qweather_headers(),
+        )
+        if str(data.get("code")) != "200":
+            raise WeatherError(
+                f"和风天气空气质量返回错误 {data.get('code') or '未知'}"
+            )
+
+        now = data.get("now") or {}
+        result = {
+            "city": str(location.get("name") or city),
+            "region": _region_text(location.get("adm1"), location.get("adm2")),
+            "source": "qweather",
+            "observed_at": _format_time(now.get("pubTime")),
+            "aqi": _round_int(now.get("aqi")),
+            "level": str(now.get("level") or ""),
+            "category": str(now.get("category") or ""),
+            "primary": str(now.get("primary") or ""),
+            "pm2p5": _round_int(now.get("pm2p5")),
+            "pm10": _round_int(now.get("pm10")),
+            "no2": _round_int(now.get("no2")),
+            "so2": _round_int(now.get("so2")),
+            "co": _round_float(now.get("co"), 1),
+            "o3": _round_int(now.get("o3")),
+        }
+        self._aux_put(cache_key, result, 600)
+        return result
+
+    async def get_life_indices(
+        self, city: str | None = None, types: Any | None = None
+    ) -> dict:
+        """Daily life indices such as dressing, UV and exercise (QWeather only)."""
+        city = self._city_name(city, self._settings.default_city)
+        selected: list[int] = []
+        if isinstance(types, (str, int)):
+            types = str(types).replace("，", ",").split(",")
+        for value in types or (1, 2, 3, 5, 9):
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= number <= 16 and number not in selected:
+                selected.append(number)
+        if not selected:
+            selected = [1, 2, 3, 5, 9]
+        selected = selected[:8]
+
+        cache_key = f"indices|{city.lower()}|{','.join(map(str, selected))}"
+        cached = self._aux_get(cache_key)
+        if cached is not None:
+            logger.info("life indices cache hit: %s", city)
+            return cached
+
+        location = await self._qweather_location(city)
+        data = await self._get_json(
+            f"{self._qweather_host()}/v7/indices/1d",
+            params={
+                "location": str(location.get("id") or ""),
+                "type": ",".join(map(str, selected)),
+                "lang": "zh",
+            },
+            headers=self._qweather_headers(),
+        )
+        if str(data.get("code")) != "200":
+            raise WeatherError(
+                f"和风天气生活指数返回错误 {data.get('code') or '未知'}"
+            )
+
+        indices: list[dict] = []
+        for item in data.get("daily") or []:
+            indices.append(
+                {
+                    "date": str(item.get("date") or ""),
+                    "type": _round_int(item.get("type")),
+                    "name": str(item.get("name") or ""),
+                    "level": str(item.get("level") or ""),
+                    "category": str(item.get("category") or ""),
+                    "text": str(item.get("text") or "").strip(),
+                }
+            )
+        result = {
+            "city": str(location.get("name") or city),
+            "region": _region_text(location.get("adm1"), location.get("adm2")),
+            "source": "qweather",
+            "indices": indices,
+        }
+        self._aux_put(cache_key, result, 1800)
+        return result
+
+    async def get_weather_warning(self, city: str | None = None) -> dict:
+        """Active severe-weather warnings (QWeather only)."""
+        city = self._city_name(city, self._settings.default_city)
+        cache_key = f"warning|{city.lower()}"
+        cached = self._aux_get(cache_key)
+        if cached is not None:
+            logger.info("weather warning cache hit: %s", city)
+            return cached
+
+        location = await self._qweather_location(city)
+        data = await self._get_json(
+            f"{self._qweather_host()}/v7/warning/now",
+            params={"location": str(location.get("id") or ""), "lang": "zh"},
+            headers=self._qweather_headers(),
+        )
+        if str(data.get("code")) != "200":
+            raise WeatherError(
+                f"和风天气预警返回错误 {data.get('code') or '未知'}"
+            )
+
+        warnings: list[dict] = []
+        for item in data.get("warning") or []:
+            warnings.append(
+                {
+                    "id": str(item.get("id") or ""),
+                    "title": str(item.get("title") or ""),
+                    "type": str(item.get("typeName") or item.get("type") or ""),
+                    "level": str(item.get("level") or ""),
+                    "severity": str(item.get("severity") or ""),
+                    "color": str(item.get("severityColor") or ""),
+                    "status": str(item.get("status") or ""),
+                    "start": _format_time(item.get("startTime")),
+                    "end": _format_time(item.get("endTime")),
+                    "published": _format_time(item.get("pubTime")),
+                    "text": str(item.get("text") or "").strip(),
+                }
+            )
+        result = {
+            "city": str(location.get("name") or city),
+            "region": _region_text(location.get("adm1"), location.get("adm2")),
+            "source": "qweather",
+            "count": len(warnings),
+            "warnings": warnings,
+        }
+        if not warnings:
+            result["message"] = "当前没有生效的天气预警"
+        self._aux_put(cache_key, result, 600)
+        return result
+
     # ------------------------------------------------------------------
     # QWeather
     # ------------------------------------------------------------------
@@ -208,18 +398,42 @@ class WeatherService:
             host = "https://" + host
         return host
 
+    def _qweather_headers(self) -> dict[str, str]:
+        """Auth headers: Bearer JWT takes priority over the API key."""
+        if self._qweather_jwt is not None:
+            return self._qweather_jwt.headers()
+        if self._settings.qweather_api_key:
+            return {"X-QW-Api-Key": self._settings.qweather_api_key}
+        raise WeatherError("未配置和风天气凭证")
+
+    async def _qweather_location(self, city: str) -> dict:
+        """Resolve a city name to a QWeather location (cached for 12 hours)."""
+        cache_key = f"loc|{city.lower()}"
+        cached = self._aux_get(cache_key)
+        if cached is not None:
+            return cached
+
+        host = self._qweather_host()
+        headers = self._qweather_headers()
+        for candidate in _candidate_names(city):
+            geo = await self._get_json(
+                f"{host}/geo/v2/city/lookup",
+                params={"location": candidate, "number": 1, "lang": "zh"},
+                headers=headers,
+            )
+            if str(geo.get("code")) != "200" or not geo.get("location"):
+                continue
+            location = geo["location"][0]
+            if not str(location.get("id") or ""):
+                raise WeatherError("和风天气没有返回城市编号")
+            self._aux_put(cache_key, location, 12 * 3600)
+            return location
+        raise WeatherError(f"没有找到 {city}")
+
     async def _fetch_qweather(self, city: str, days: int) -> dict:
         host = self._qweather_host()
-        headers = {"X-QW-Api-Key": self._settings.qweather_api_key}
-        geo = await self._get_json(
-            f"{host}/geo/v2/city/lookup",
-            params={"location": city, "number": 1, "lang": "zh"},
-            headers=headers,
-        )
-        if str(geo.get("code")) != "200" or not geo.get("location"):
-            raise WeatherError(f"没有找到 {city}")
-
-        location = geo["location"][0]
+        headers = self._qweather_headers()
+        location = await self._qweather_location(city)
         location_id = str(location.get("id") or "")
         if not location_id:
             raise WeatherError("和风天气没有返回城市编号")

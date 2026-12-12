@@ -104,9 +104,14 @@ class Settings:
     tool_timeout: float = 12.0
     tool_max_rounds: int = 3
 
-    # Weather: QWeather when a key is set, Open-Meteo otherwise.
+    # Weather: QWeather when credentials are set, Open-Meteo otherwise.
+    # Either an API Key or an Ed25519 JWT (kid + ProjectID + private key).
     qweather_api_key: str = ""
     qweather_api_host: str = "devapi.qweather.com"
+    qweather_kid: str = ""
+    qweather_project_id: str = ""
+    qweather_private_key: str = ""
+    qweather_token_ttl: int = 3600
 
     # DeepSeek Search API used by the web_search tool.
     web_search_enabled: bool = True
@@ -134,6 +139,17 @@ class Settings:
     tts_buffer_low_ms: int = 400
     tts_burst_ms: int = 120
     tts_send_tick_ms: int = 30
+
+    @property
+    def qweather_enabled(self) -> bool:
+        """True when either QWeather auth style is fully configured."""
+        if self.qweather_api_key:
+            return True
+        return bool(
+            self.qweather_kid
+            and self.qweather_project_id
+            and self.qweather_private_key
+        )
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -228,6 +244,10 @@ class Settings:
             tool_max_rounds=_env_int("AGENT_TOOL_MAX_ROUNDS", 3),
             qweather_api_key=_env("QWEATHER_API_KEY", ""),
             qweather_api_host=_env("QWEATHER_API_HOST", "devapi.qweather.com"),
+            qweather_kid=_env("QWEATHER_KID", ""),
+            qweather_project_id=_env("QWEATHER_PROJECT_ID", ""),
+            qweather_private_key=_env("QWEATHER_PRIVATE_KEY", ""),
+            qweather_token_ttl=_env_int("QWEATHER_TOKEN_TTL", 3600),
             web_search_enabled=_env_bool("WEB_SEARCH", True),
             web_search_url=_env(
                 "DEEPSEEK_SEARCH_URL", "https://api.deepseek.com/v1/tools/search"

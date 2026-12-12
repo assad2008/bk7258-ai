@@ -61,6 +61,11 @@ def test_tool_registry_specs_and_execution() -> None:
     assert names == [
         "get_current_datetime",
         "get_lunar_date",
+        "calculate",
+        "get_solar_term",
+        "get_holiday",
+        "get_culture_content",
+        "math_quiz",
         "get_weather",
         "web_search",
     ]
@@ -480,3 +485,176 @@ def test_web_search_key_defaults_to_deepseek_llm_key(monkeypatch) -> None:
     monkeypatch.setenv("LLM_PROVIDER", "dashscope")
     settings = Settings.from_env()
     assert settings.web_search_api_key == ""
+
+
+def test_qweather_extended_tools_registered_only_when_configured() -> None:
+    plain = make_registry()
+    names = [spec["function"]["name"] for spec in plain.specs()]
+    assert "get_air_quality" not in names
+    assert "get_life_index" not in names
+    assert "get_weather_warning" not in names
+
+    settings = Settings(qweather_api_key="test-key")
+    registry = ToolRegistry(settings, weather=FakeWeather(), search=None)
+    names = [spec["function"]["name"] for spec in registry.specs()]
+    assert "get_air_quality" in names
+    assert "get_life_index" in names
+    assert "get_weather_warning" in names
+
+
+def test_qweather_extended_tools_are_normalized() -> None:
+    lookups = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal lookups
+        assert request.headers.get("x-qw-api-key") == "test-key"
+        if request.url.path == "/geo/v2/city/lookup":
+            lookups += 1
+            return httpx.Response(
+                200,
+                json={
+                    "code": "200",
+                    "location": [
+                        {
+                            "id": "101110101",
+                            "name": "西安",
+                            "adm1": "陕西省",
+                            "adm2": "西安市",
+                            "country": "中国",
+                            "tz": "Asia/Shanghai",
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v7/air/now":
+            return httpx.Response(
+                200,
+                json={
+                    "code": "200",
+                    "now": {
+                        "pubTime": "2026-12-12T14:00+08:00",
+                        "aqi": "124",
+                        "level": "3",
+                        "category": "轻度污染",
+                        "primary": "PM2.5",
+                        "pm2p5": "86",
+                        "pm10": "96",
+                        "no2": "19",
+                        "so2": "3",
+                        "co": "0.8",
+                        "o3": "60",
+                    },
+                },
+            )
+        if request.url.path == "/v7/indices/1d":
+            assert request.url.params["type"] == "1,3,5"
+            return httpx.Response(
+                200,
+                json={
+                    "code": "200",
+                    "daily": [
+                        {
+                            "date": "2026-12-12",
+                            "type": "3",
+                            "name": "穿衣指数",
+                            "level": "4",
+                            "category": "较冷",
+                            "text": "建议穿毛衣和外套。",
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v7/warning/now":
+            return httpx.Response(
+                200,
+                json={
+                    "code": "200",
+                    "warning": [
+                        {
+                            "id": "101110101202612121000",
+                            "title": "西安市气象台发布大风蓝色预警",
+                            "typeName": "大风",
+                            "level": "蓝色",
+                            "severity": "Minor",
+                            "severityColor": "Blue",
+                            "status": "预警中",
+                            "startTime": "2026-12-12T10:00+08:00",
+                            "endTime": "2026-12-12T22:00+08:00",
+                            "pubTime": "2026-12-12T10:00+08:00",
+                            "text": "预计今天白天有 5 级左右偏北风。",
+                        }
+                    ],
+                },
+            )
+        raise AssertionError(f"unexpected path {request.url.path}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    settings = Settings(
+        default_city="西安",
+        qweather_api_key="test-key",
+        qweather_api_host="qweather.test",
+    )
+    service = WeatherService(settings, client=client)
+    registry = ToolRegistry(settings, weather=service, search=None)
+
+    async def run() -> tuple[dict, dict, dict]:
+        try:
+            air = json.loads(
+                await registry.execute("get_air_quality", '{"city":"西安"}')
+            )
+            indices = json.loads(
+                await registry.execute(
+                    "get_life_index", '{"city":"西安","types":[1,3,5]}'
+                )
+            )
+            warning = json.loads(
+                await registry.execute("get_weather_warning", '{"city":"西安"}')
+            )
+            return air, indices, warning
+        finally:
+            await client.aclose()
+
+    air, indices, warning = asyncio.run(run())
+    assert lookups == 1  # city lookup is shared and cached
+    assert air["source"] == "qweather"
+    assert air["aqi"] == 124
+    assert air["category"] == "轻度污染"
+    assert air["pm2p5"] == 86
+    assert air["region"] == "陕西省，西安市"
+    assert indices["indices"][0]["name"] == "穿衣指数"
+    assert indices["indices"][0]["category"] == "较冷"
+    assert warning["count"] == 1
+    assert warning["warnings"][0]["type"] == "大风"
+    assert warning["warnings"][0]["start"] == "2026-12-12 10:00"
+
+
+def test_qweather_warning_empty_has_message() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/geo/v2/city/lookup":
+            return httpx.Response(
+                200,
+                json={
+                    "code": "200",
+                    "location": [{"id": "101110101", "name": "西安", "adm1": "陕西省"}],
+                },
+            )
+        return httpx.Response(200, json={"code": "200", "warning": []})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    settings = Settings(
+        default_city="西安",
+        qweather_api_key="test-key",
+        qweather_api_host="qweather.test",
+    )
+    service = WeatherService(settings, client=client)
+
+    async def run() -> dict:
+        try:
+            return await service.get_weather_warning("西安")
+        finally:
+            await client.aclose()
+
+    result = asyncio.run(run())
+    assert result["count"] == 0
+    assert result["warnings"] == []
+    assert "没有生效" in result["message"]

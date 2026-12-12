@@ -33,6 +33,9 @@ class FixedASR:
 
 
 class FakeTools:
+    def __init__(self) -> None:
+        self.last_context = None
+
     def specs(self) -> list[dict]:
         return [
             {
@@ -48,7 +51,8 @@ class FakeTools:
     def system_hint(self) -> str:
         return "TOOL_HINT 今天是测试日期。"
 
-    async def execute(self, _name: str, _arguments: str) -> str:
+    async def execute(self, _name: str, _arguments: str, _context=None) -> str:
+        self.last_context = _context
         return '{"city":"西安","current":{"weather":"晴"}}'
 
     async def aclose(self) -> None:
@@ -101,6 +105,10 @@ def test_pipeline_runs_tools_and_keeps_hint_out_of_history() -> None:
     assert llm.messages[1] == {"role": "user", "content": "今天天气怎么样"}
     assert llm.tools and llm.tools[0]["function"]["name"] == "get_weather"
     assert llm.runner is not None
+
+    asyncio.run(llm.runner("get_weather", "{}"))
+    assert llm.runner is not None
+    assert pipeline.tools.last_context.session_key == session.session_key
 
     # The dynamic hint must not leak into the persisted conversation.
     assert "TOOL_HINT" not in session.history[0]["content"]

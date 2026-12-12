@@ -241,7 +241,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "tools": {
                 "enabled": bool(getattr(app.state.pipeline, "tools", None)),
                 "web_search": settings.web_search_configured(),
-                "weather": "qweather" if settings.qweather_api_key else "open-meteo",
+                "weather": "qweather" if settings.qweather_enabled else "open-meteo",
             },
             "idle_timeout_s": settings.idle_timeout_s,
             "time": _now_iso(),
@@ -389,7 +389,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "timezone": settings.timezone,
                 "default_city": settings.default_city,
                 "web_search": settings.web_search_configured(),
-                "weather": "qweather" if settings.qweather_api_key else "open-meteo",
+                "weather": "qweather" if settings.qweather_enabled else "open-meteo",
             },
             "vad": {
                 "provider": settings.vad_provider,
