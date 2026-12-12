@@ -134,15 +134,43 @@ class ToolRegistry:
     def now(self) -> dt.datetime:
         return dt.datetime.now(self._tz)
 
+    def _disabled_tool_names(self) -> frozenset[str]:
+        return frozenset(str(name) for name in self.settings.disabled_tools)
+
     def specs(self) -> list[dict]:
-        return self._specs
+        disabled = self._disabled_tool_names()
+        return [
+            spec
+            for spec in self._specs
+            if spec["function"]["name"] not in disabled
+        ]
+
+    def catalog(self) -> list[dict]:
+        """All registered tools with their current enabled state (admin UI)."""
+        disabled = self._disabled_tool_names()
+        return [
+            {
+                "name": spec["function"]["name"],
+                "description": spec["function"]["description"],
+                "enabled": spec["function"]["name"] not in disabled,
+            }
+            for spec in self._specs
+        ]
+
+    def refresh_runtime(self) -> None:
+        """Re-read settings that the registry caches at construction."""
+        self._tz = _resolve_timezone(self.settings.timezone)
 
     def system_hint(self) -> str:
         now = self.now()
-        return (
+        disabled = self._disabled_tool_names()
+        hint = (
             f"{TOOL_HINT} 今天是 {now.year}年{now.month}月{now.day}日，"
             f"{_weekday_text(now.date())}。"
         )
+        if disabled:
+            hint += " 当前禁用工具：" + "、".join(sorted(disabled)) + "，不要调用。"
+        return hint
 
     async def execute(
         self,
@@ -150,6 +178,10 @@ class ToolRegistry:
         arguments: str | dict | None = None,
         context: ToolContext | None = None,
     ) -> str:
+        if name in self._disabled_tool_names():
+            logger.info("LLM requested disabled tool %r", name)
+            return _error_json(f"工具已禁用：{name}")
+
         handler = self._handlers.get(name)
         if handler is None:
             logger.warning("LLM requested unknown tool %r", name)

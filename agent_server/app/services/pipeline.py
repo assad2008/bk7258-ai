@@ -135,6 +135,14 @@ class AgentPipeline:
     def new_vad(self) -> EnergyVAD:
         return EnergyVAD(self.settings)
 
+    def refresh_runtime(self) -> None:
+        """Apply settings that tool registries cache at construction time."""
+        tools = self.tools
+        if tools is not None:
+            refresh = getattr(tools, "refresh_runtime", None)
+            if refresh is not None:
+                refresh()
+
 
 @dataclass
 class ConnectionSession:
@@ -401,6 +409,7 @@ class ConnectionSession:
             logger.exception("invalid agent.config from device")
             return
 
+        self.pipeline.refresh_runtime()
         if self.history:
             self.history[0]["content"] = updated["system_prompt"]
         logger.info(
@@ -461,7 +470,9 @@ class ConnectionSession:
             await self.send_text(request_text(text))
             if self.pipeline.store is not None and self._session_row is not None:
                 try:
-                    self.pipeline.store.turn(self._session_row, text)
+                    self.pipeline.store.add_message(
+                        self._session_row, "user", text
+                    )
                 except Exception:
                     logger.exception("failed to record turn")
 
@@ -487,7 +498,7 @@ class ConnectionSession:
             if self.history:
                 self.history[0]["content"] = settings.system_prompt
 
-            tools = self.pipeline.tools
+            tools = self.pipeline.tools if settings.tools_enabled else None
             tool_specs = tools.specs() if tools is not None else []
             messages = self.history
             if tool_specs:
@@ -527,6 +538,13 @@ class ConnectionSession:
                 reasoning = None
 
             logger.info("assistant: %s", reply)
+            if self.pipeline.store is not None and self._session_row is not None:
+                try:
+                    self.pipeline.store.add_message(
+                        self._session_row, "assistant", reply
+                    )
+                except Exception:
+                    logger.exception("failed to record assistant reply")
             assistant_message: dict = {"role": "assistant", "content": reply}
             if tool_specs and reasoning:
                 # DeepSeek/Qwen with tools require the previous turn's reasoning

@@ -65,6 +65,22 @@ class Settings:
     admin_token: str = ""
     require_device_token: bool = True
 
+    # Admin UI accounts.  ADMIN_USERNAME/ADMIN_PASSWORD are only used to create
+    # the first superadmin when the user table is empty; afterwards the database
+    # is authoritative.  Set both to empty to use the /admin first-run form.
+    admin_username: str = ""
+    admin_password: str = ""
+    admin_session_ttl_s: int = 7 * 24 * 3600
+    admin_session_idle_s: int = 24 * 3600
+    admin_login_max_failures: int = 5
+    admin_login_lock_s: int = 600
+    # auto | always | never. "never" is a workaround for proxies that
+    # incorrectly report X-Forwarded-Proto: https while the page is HTTP.
+    admin_cookie_secure: str = "auto"
+    # Extra origins trusted for admin POSTs when a reverse proxy rewrites Host.
+    # Entries may be full origins (https://admin.example.com) or bare hostnames.
+    admin_allowed_origins: tuple[str, ...] = field(default_factory=tuple)
+
     # Alibaba Cloud Intelligent Speech Interaction (NLS).
     aliyun_access_key_id: str = ""
     aliyun_access_key_secret: str = ""
@@ -99,6 +115,7 @@ class Settings:
 
     # Function-calling tools exposed to the LLM.
     tools_enabled: bool = True
+    disabled_tools: tuple[str, ...] = field(default_factory=tuple)
     timezone: str = "Asia/Shanghai"
     default_city: str = "西安"
     tool_timeout: float = 12.0
@@ -206,6 +223,14 @@ class Settings:
             device_tokens=tuple(tokens),
             admin_token=_env("ADMIN_TOKEN", ""),
             require_device_token=_env_bool("REQUIRE_DEVICE_TOKEN", True),
+            admin_username=_env("ADMIN_USERNAME", ""),
+            admin_password=_env("ADMIN_PASSWORD", ""),
+            admin_session_ttl_s=_env_int("ADMIN_SESSION_TTL_HOURS", 168) * 3600,
+            admin_session_idle_s=_env_int("ADMIN_SESSION_IDLE_HOURS", 24) * 3600,
+            admin_login_max_failures=_env_int("ADMIN_LOGIN_MAX_FAILURES", 5),
+            admin_login_lock_s=_env_int("ADMIN_LOGIN_LOCK_SECONDS", 600),
+            admin_cookie_secure=_env("ADMIN_COOKIE_SECURE", "auto").lower(),
+            admin_allowed_origins=_env_list("ADMIN_ALLOWED_ORIGINS"),
             aliyun_access_key_id=_env("ALIYUN_ACCESS_KEY_ID", ""),
             aliyun_access_key_secret=_env("ALIYUN_ACCESS_KEY_SECRET", ""),
             nls_app_key=_env("NLS_APP_KEY", ""),
@@ -238,6 +263,7 @@ class Settings:
             greeting_text=_env("AGENT_GREETING", "你好呀，我是小艾，很高兴见到你。"),
             idle_timeout_s=_env_float("AGENT_IDLE_TIMEOUT", 30.0),
             tools_enabled=_env_bool("AGENT_TOOLS", True),
+            disabled_tools=_env_list("AGENT_DISABLED_TOOLS"),
             timezone=_env("AGENT_TIMEZONE", "Asia/Shanghai"),
             default_city=_env("AGENT_DEFAULT_CITY", "西安"),
             tool_timeout=_env_float("AGENT_TOOL_TIMEOUT", 12.0),

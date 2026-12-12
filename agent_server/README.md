@@ -289,34 +289,80 @@ TTS ok: ...
 > mock 大模型**，适合先验证整机语音链路；填好 `LLM_API_KEY` 后再把
 > `LLM_PROVIDER` 改回 `dashscope`。
 
-### 6.1 后台设置（板子后台为主，`/admin` 调试）
+### 6.1 后台设置（板子后台为主，`/admin` 管理台）
 
 日常设置请在板子后台 `http://<板子IP>/` 的“AI / 大模型配置”里改：音色、语速、
 音量、人设、模型、思考模式。保存后存在板子 `d_ai_agent_params`，每次唤醒连上
 WebSocket 会作为 `agent.config` 发给服务端，并写入 `data/agent_settings.json`。
 板子参数区约 1023 字节，人设建议不超过 240 个汉字。
 
-服务端另保留一个调试/试听页：
+服务端管理台使用**账号密码登录**：
 
 ```text
 http://<服务器IP>:<端口>/admin
 ```
 
-本机调试就是 `http://127.0.0.1:8771/admin`（按实际端口）。第一次进入输入
-`.env` 里的 `ADMIN_TOKEN`，浏览器只在本机记住它。页面上可以改：
+本机调试就是 `http://127.0.0.1:8771/admin`（按实际端口），会自动进入
+`/admin/overview`。第一次打开时，如果 `data/admin.db` 还没有账号，页面会进入
+“初始化管理员”：
 
-- **音色**：18 个阿里云普通话/童声/男声，可点“试听当前音色”直接合成；
-- **语速**：`-500 ~ 500`（约 0.5x ~ 2x），音量 `0 ~ 100`；
-- **人设**：系统提示词，保存后从下一轮对话开始生效；
-- **模型**：模型名 + 是否开启思考模式。默认关闭；DeepSeek 会发送
-  `{"thinking":{"type":"disabled"}}`，首句延迟明显更低。
+- 若 `.env` 里保留了旧的 `ADMIN_TOKEN`，需要输入一次该 Token 才允许创建账号
+  （防止迁移期间被人抢先初始化）；
+- 也可以在 `.env` 设置 `ADMIN_USERNAME` / `ADMIN_PASSWORD`，服务启动时自动创建
+  第一个超级管理员；这两项只在用户表为空时生效，之后以数据库为准。
+
+登录后可以：
+
+- **概览** `/admin/overview`：服务版本、运行时长、NLS/LLM/天气/搜索配置、活跃会话、今日会话/轮次；
+- **大模型** `/admin/llm`：OpenAI 兼容的接口地址、模型名称、调用 Key、温度、思考模式，以及“测试大模型 API”；
+- **音色与语音** `/admin/voice`：音色、语速、TTS 合成音量、TTS 音调，以及阿里云 AccessKey ID /
+  Secret、语音项目 AppKey、地域；Secret 只写不回显；
+- **提示词与工具** `/admin/prompt`：内置和自定义角色模板（天才同桌、老师、故事大王等）、系统提示词、
+  单工具启用/禁用、工具总开关、欢迎语、空闲超时、历史轮数、默认城市/时区；
+- **会话** `/admin/sessions`：按设备/日期筛选、分页查看；点“查看”进入
+  `/admin/sessions/<id>`，按时间顺序显示用户和小艾的一来一往；
+- **审计** `/admin/audit`：登录成功/失败、改密、设置变更记录；
+- **账号** `/admin/account`：修改密码，其他登录会话自动失效。
+
+每个视图都是独立 URL，浏览器刷新、收藏、前进/后退都保持当前页面。页面路由和
+JSON 接口分开：接口在 `/admin/api/*`（会话详情是 `/admin/api/sessions/<id>`），
+页面在 `/admin/<view>`。
+
+对话内容保存在 `sessions.db` 的 `messages` 表（用户语句和模型回复），会话列表
+的“最后一句”和轮次仍然保留。旧版本创建的会话没有历史消息，详情页会显示
+当时记录的最后一句。
+
+大模型、语音和提示词配置保存在 `data/agent_settings.json`。NLS Secret 只有在你
+从页面显式修改时才会写进去；没改过时继续从 `.env` 读取。AccessKey ID / AppKey
+在页面上只显示掩码。角色模板保存在 `data/prompt_presets.json`。
+
+账号和登录会话保存在 `data/admin.db`；密码使用 scrypt 加盐哈希，登录态是
+`HttpOnly` Cookie（默认 7 天有效、24 小时无操作过期）。旧的 `X-Admin-Token` 仍可
+给脚本使用，但网页不再使用；把 `.env` 的 `ADMIN_TOKEN` 留空即可完全关闭。
+
+如果通过反向代理或端口转发访问，登录/初始化时提示“请求来源不匹配”，说明
+代理改写后的 `Host` 与浏览器 `Origin` 不一致。优先确认代理是否传递
+`Host` / `X-Forwarded-Host`；也可以在 `.env` 显式放行：
+
+```dotenv
+ADMIN_ALLOWED_ORIGINS=https://agent.example.com,http://192.168.1.10:8000
+```
+
+修改后重启服务。浏览器同源请求（`Sec-Fetch-Site: same-origin`）本身会被信任，
+该配置主要用于旧浏览器或特殊代理。
+
+忘记密码或需要恢复账号：
+
+```bash
+python -m app.cli list-users
+python -m app.cli reset-password --username admin
+```
 
 前端源码在 `app/web/`（HTML + CSS + 原生 ES Module，无构建步骤），目录结构和
 本地调试方法见 `app/web/README.md`。
 
 服务端设置保存在 `data/agent_settings.json`，优先级高于 `.env`；点“恢复默认”回到
-`.env` 的初始值。`ADMIN_TOKEN` 为空时后台 API 会被禁用（403）。板子下一次唤醒时
-会用它自己的配置覆盖服务端设置。
+`.env` 的初始值。板子下一次唤醒时会用它自己的配置覆盖服务端设置。
 
 ### 6.2 工具调用（日期 / 农历 / 天气 / 计算 / 节气 / 节假日 / 诗词成语故事 / 数学口算 / 联网搜索）
 
@@ -564,7 +610,15 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `DEVICE_TOKENS` | 空 | 设备 Token，逗号分隔；为空时开发模式放行 |
-| `ADMIN_TOKEN` | 空 | 后台页面 `/admin` 与 `/admin/*` 的登录 Token；为空则后台 API 禁用 |
+| `ADMIN_USERNAME` | 空 | 首次启动且用户表为空时创建的超管用户名；之后以数据库为准 |
+| `ADMIN_PASSWORD` | 空 | 首次启动时使用的超管密码（至少 8 位）；只在建号时生效 |
+| `ADMIN_TOKEN` | 空 | 旧版 `X-Admin-Token` 兼容；网页登录已改为账号密码，留空可关闭 |
+| `ADMIN_SESSION_TTL_HOURS` | 168 | 登录 Cookie 最长有效小时数 |
+| `ADMIN_SESSION_IDLE_HOURS` | 24 | 无操作自动退出小时数 |
+| `ADMIN_LOGIN_MAX_FAILURES` | 5 | 同一 IP + 用户名连续失败多少次后锁定 |
+| `ADMIN_LOGIN_LOCK_SECONDS` | 600 | 登录失败锁定时长（秒） |
+| `ADMIN_COOKIE_SECURE` | `auto` | Cookie 是否加 `Secure`；auto 按浏览器 Origin 判断，代理误报时可设 `never` |
+| `ADMIN_ALLOWED_ORIGINS` | 空 | 反向代理改写 Host 导致“请求来源不匹配”时，显式允许的来源，逗号分隔 |
 | `ALIYUN_ACCESS_KEY_ID` | 空 | RAM AccessKey |
 | `ALIYUN_ACCESS_KEY_SECRET` | 空 | RAM Secret |
 | `NLS_APP_KEY` | 空 | 智能语音交互项目 AppKey |
@@ -576,6 +630,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | `LLM_MODEL` | `qwen-plus` | 模型名初始值，可在后台改 |
 | `LLM_THINKING` | 0 | 模型思考模式初始值，默认关闭；后台可改 |
 | `AGENT_TOOLS` | 1 | 是否启用日期/农历/天气/联网搜索工具 |
+| `AGENT_DISABLED_TOOLS` | 空 | 初始禁用工具，逗号分隔；页面可按工具单独开关 |
 | `AGENT_TIMEZONE` | `Asia/Shanghai` | 日期时间工具使用的时区 |
 | `AGENT_DEFAULT_CITY` | `西安` | 天气工具默认城市 |
 | `AGENT_TOOL_TIMEOUT` | 12 | 单个工具 HTTP 请求超时（秒） |
@@ -619,7 +674,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | 天气查不到 | 服务端能否访问和风天气专属 Host / Open-Meteo；城市名是否准确；配置了和风天气时检查 API Key 或 JWT 的 kid/sub/私钥，失败会自动回退 |
 | 联网搜索返回 401/402/429 | DeepSeek Search API Key 无效、余额不足或请求过快；检查 `DEEPSEEK_SEARCH_API_KEY`，DeepSeek LLM 默认复用 `LLM_API_KEY` |
 | 工具调用很多、回复变慢 | 降低 `AGENT_TOOL_MAX_ROUNDS`；关闭思考模式；或设 `AGENT_TOOLS=0` 完全关闭工具 |
-| 后台打不开 / 401 / 403 | `/admin` 用服务器 IP:端口；Token 是 `.env` 的 `ADMIN_TOKEN`；为空时后台 API 禁用 |
+| 后台打不开 / 401 / 403 | `/admin` 用服务器 IP:端口；确认已初始化管理员并登录；忘记密码用 `python -m app.cli reset-password --username <名字>` |
 | 设备重复唤醒 | 固件 ASR 问题，不是本服务；检查唤醒词配置 |
 
 ---

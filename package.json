@@ -1,0 +1,21 @@
+{
+  "name": "yeebkchipai",
+  "version": "1.0.0",
+  "description": "基于 **BEKEN BK7258** AI 玩具开发板（V1.0）与 **Armino SDK**（`bk_aidk`，`ai_release/v2.0.1.8`）的定制固件，集成自研 Beken WebSocket 语音助手（阿里云 ASR/TTS + 通义千问/DeepSeek，音色/语速/人设/思考模式可在板子网页调整）、Wanson 离线语音唤醒、双屏天气/农历界面、局域网 HTTP 配置服务和 HTTP OTA。",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/assad2008/bk7258-ai.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/assad2008/bk7258-ai/issues"
+  },
+  "homepage": "https://github.com/assad2008/bk7258-ai#readme"
+}

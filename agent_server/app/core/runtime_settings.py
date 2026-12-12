@@ -1,9 +1,13 @@
-"""Runtime-adjustable agent settings (voice, speed, persona, thinking).
+"""Runtime-adjustable agent settings.
 
 `.env` provides the initial defaults; the admin page can override them at
-runtime.  Overrides are persisted to `data/agent_settings.json` so they survive
+runtime. Overrides are persisted to `data/agent_settings.json` so they survive
 a service restart, and they are applied to the shared `Settings` object, which
 the TTS/LLM clients read on every request.
+
+NLS credentials are stored in the same file because this is a self-hosted
+service.  The admin API never returns the AccessKey secret, and AccessKey ID /
+AppKey are masked.
 """
 from __future__ import annotations
 
@@ -13,6 +17,8 @@ import re
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from .settings import Settings
 
@@ -43,20 +49,75 @@ VOICES: tuple[dict[str, str], ...] = (
 )
 VOICE_IDS = frozenset(item["id"] for item in VOICES)
 
+SECRET_FIELDS = (
+    "aliyun_access_key_id",
+    "aliyun_access_key_secret",
+    "nls_app_key",
+    "llm_api_key",
+)
+
 FIELD_MAP = {
+    # Voice
     "voice": "nls_tts_voice",
     "speech_rate": "nls_tts_speed",
     "volume": "nls_tts_volume",
+    "nls_tts_pitch": "nls_tts_pitch",
+    # Prompt / behavior
     "system_prompt": "system_prompt",
+    "greeting_text": "greeting_text",
+    "idle_timeout_s": "idle_timeout_s",
+    "max_history": "max_history",
+    "tools_enabled": "tools_enabled",
+    "disabled_tools": "disabled_tools",
+    "default_city": "default_city",
+    "timezone": "timezone",
+    # LLM
+    "llm_provider": "llm_provider",
+    "llm_base_url": "llm_base_url",
     "llm_model": "llm_model",
+    "llm_temperature": "llm_temperature",
+    "llm_api_key": "llm_api_key",
     "thinking": "llm_thinking",
+    # Alibaba Cloud NLS
+    "aliyun_access_key_id": "aliyun_access_key_id",
+    "aliyun_access_key_secret": "aliyun_access_key_secret",
+    "nls_app_key": "nls_app_key",
+    "nls_region": "nls_region",
 }
 
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,80}$")
+_REGION_RE = re.compile(r"^[a-z0-9-]{2,64}$")
+_TOOL_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+_LLM_PROVIDERS = frozenset({"dashscope", "deepseek", "openai", "ollama", "mock"})
 
 
 class RuntimeSettingsError(ValueError):
     pass
+
+
+def _mask(value: str) -> str:
+    if not value:
+        return ""
+    if len(value) <= 8:
+        return "***"
+    return f"{value[:4]}...{value[-4:]}"
+
+
+def infer_llm_provider(base_url: str, model: str) -> str:
+    """Infer the thinking-parameter dialect from an OpenAI-compatible URL.
+
+    The admin UI only exposes OpenAI-style chat/completions settings.  The
+    provider name stays internal so DeepSeek/Qwen/Ollama still get the correct
+    thinking payload without asking the user to pick a provider.
+    """
+    text = f"{base_url or ''} {model or ''}".lower()
+    if "deepseek" in text:
+        return "deepseek"
+    if "dashscope" in text or "aliyuncs.com" in text:
+        return "dashscope"
+    if "ollama" in text or "11434" in text:
+        return "ollama"
+    return "openai"
 
 
 def _snapshot(settings: Settings) -> dict[str, Any]:
@@ -64,10 +125,60 @@ def _snapshot(settings: Settings) -> dict[str, Any]:
         "voice": settings.nls_tts_voice,
         "speech_rate": int(settings.nls_tts_speed),
         "volume": int(settings.nls_tts_volume),
+        "nls_tts_pitch": int(settings.nls_tts_pitch),
         "system_prompt": settings.system_prompt,
+        "greeting_text": settings.greeting_text,
+        "idle_timeout_s": int(settings.idle_timeout_s),
+        "max_history": int(settings.max_history),
+        "tools_enabled": bool(settings.tools_enabled),
+        "disabled_tools": list(settings.disabled_tools),
+        "default_city": settings.default_city,
+        "timezone": settings.timezone,
+        "llm_provider": settings.llm_provider,
+        "llm_base_url": settings.llm_base_url,
         "llm_model": settings.llm_model,
+        "llm_temperature": float(settings.llm_temperature),
+        "llm_api_key": settings.llm_api_key,
         "thinking": bool(settings.llm_thinking),
+        "aliyun_access_key_id": settings.aliyun_access_key_id,
+        "aliyun_access_key_secret": settings.aliyun_access_key_secret,
+        "nls_app_key": settings.nls_app_key,
+        "nls_region": settings.nls_region,
     }
+
+
+def _public(config: dict[str, Any]) -> dict[str, Any]:
+    """Mask credentials before returning config to the browser."""
+    data = dict(config)
+    for key in ("aliyun_access_key_id", "nls_app_key"):
+        value = str(data.get(key) or "")
+        data[f"{key}_set"] = bool(value)
+        data[key] = _mask(value)
+    for key in ("aliyun_access_key_secret", "llm_api_key"):
+        value = str(data.get(key) or "")
+        data[f"{key}_set"] = bool(value)
+        data[key] = ""
+    data["disabled_tools"] = list(data.get("disabled_tools") or [])
+    return data
+
+
+def _validate_tools(value: Any) -> list[str]:
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, (list, tuple)):
+        raise RuntimeSettingsError("disabled_tools must be a list")
+    result: list[str] = []
+    for item in value:
+        name = str(item or "").strip()
+        if not name:
+            continue
+        if not _TOOL_RE.match(name):
+            raise RuntimeSettingsError(f"invalid tool name: {name!r}")
+        if name not in result:
+            result.append(name)
+    if len(result) > 80:
+        raise RuntimeSettingsError("too many disabled tools")
+    return result
 
 
 def _validate(config: dict[str, Any]) -> dict[str, Any]:
@@ -89,11 +200,66 @@ def _validate(config: dict[str, Any]) -> dict[str, Any]:
     if not 0 <= volume <= 100:
         raise RuntimeSettingsError("volume must be between 0 and 100")
 
+    try:
+        pitch = int(config.get("nls_tts_pitch"))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeSettingsError("nls_tts_pitch must be an integer") from exc
+    if not -500 <= pitch <= 500:
+        raise RuntimeSettingsError("nls_tts_pitch must be between -500 and 500")
+
     system_prompt = str(config.get("system_prompt", "")).strip()
     if not system_prompt:
         raise RuntimeSettingsError("system_prompt must not be empty")
     if len(system_prompt) > 4000:
         raise RuntimeSettingsError("system_prompt is too long (max 4000 chars)")
+
+    greeting_text = str(config.get("greeting_text", "")).strip()
+    if len(greeting_text) > 200:
+        raise RuntimeSettingsError("greeting_text is too long (max 200 chars)")
+
+    try:
+        idle_timeout_s = int(config.get("idle_timeout_s"))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeSettingsError("idle_timeout_s must be an integer") from exc
+    if not 0 <= idle_timeout_s <= 600:
+        raise RuntimeSettingsError("idle_timeout_s must be between 0 and 600")
+
+    try:
+        max_history = int(config.get("max_history"))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeSettingsError("max_history must be an integer") from exc
+    if not 1 <= max_history <= 50:
+        raise RuntimeSettingsError("max_history must be between 1 and 50")
+
+    tools_enabled = config.get("tools_enabled")
+    if not isinstance(tools_enabled, bool):
+        raise RuntimeSettingsError("tools_enabled must be a boolean")
+    disabled_tools = _validate_tools(config.get("disabled_tools"))
+
+    default_city = str(config.get("default_city", "")).strip()
+    if not default_city:
+        raise RuntimeSettingsError("default_city must not be empty")
+    if len(default_city) > 40:
+        raise RuntimeSettingsError("default_city is too long (max 40 chars)")
+
+    timezone = str(config.get("timezone", "")).strip()
+    if not timezone or len(timezone) > 64:
+        raise RuntimeSettingsError("timezone must be 1-64 chars")
+    try:
+        ZoneInfo(timezone)
+    except Exception as exc:
+        raise RuntimeSettingsError(f"unknown timezone: {timezone}") from exc
+
+    llm_provider = str(config.get("llm_provider", "")).strip().lower()
+    if llm_provider not in _LLM_PROVIDERS:
+        raise RuntimeSettingsError(f"unknown llm provider: {llm_provider!r}")
+
+    llm_base_url = str(config.get("llm_base_url", "")).strip()
+    if not llm_base_url or len(llm_base_url) > 400:
+        raise RuntimeSettingsError("llm_base_url must be 1-400 chars")
+    parsed = urlsplit(llm_base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise RuntimeSettingsError("llm_base_url must be an http(s) URL")
 
     llm_model = str(config.get("llm_model", "")).strip()
     if not _MODEL_RE.match(llm_model):
@@ -101,23 +267,106 @@ def _validate(config: dict[str, Any]) -> dict[str, Any]:
             "llm_model must be 1-80 chars of letters, digits, . _ : / -"
         )
 
+    try:
+        llm_temperature = float(config.get("llm_temperature"))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeSettingsError("llm_temperature must be a number") from exc
+    if not 0.0 <= llm_temperature <= 2.0:
+        raise RuntimeSettingsError("llm_temperature must be between 0 and 2")
+
     thinking = config.get("thinking")
     if not isinstance(thinking, bool):
         raise RuntimeSettingsError("thinking must be a boolean")
+
+    llm_api_key = str(config.get("llm_api_key", "")).strip()
+    if len(llm_api_key) > 400:
+        raise RuntimeSettingsError("llm_api_key is too long")
+
+    access_key_id = str(config.get("aliyun_access_key_id", "")).strip()
+    if len(access_key_id) > 128:
+        raise RuntimeSettingsError("aliyun_access_key_id is too long")
+    access_key_secret = str(config.get("aliyun_access_key_secret", "")).strip()
+    if len(access_key_secret) > 256:
+        raise RuntimeSettingsError("aliyun_access_key_secret is too long")
+    nls_app_key = str(config.get("nls_app_key", "")).strip()
+    if len(nls_app_key) > 128:
+        raise RuntimeSettingsError("nls_app_key is too long")
+
+    nls_region = str(config.get("nls_region", "")).strip()
+    if not _REGION_RE.match(nls_region):
+        raise RuntimeSettingsError("nls_region must be 2-64 lowercase letters/digits/-")
 
     return {
         "voice": voice,
         "speech_rate": speech_rate,
         "volume": volume,
+        "nls_tts_pitch": pitch,
         "system_prompt": system_prompt,
+        "greeting_text": greeting_text,
+        "idle_timeout_s": idle_timeout_s,
+        "max_history": max_history,
+        "tools_enabled": tools_enabled,
+        "disabled_tools": disabled_tools,
+        "default_city": default_city,
+        "timezone": timezone,
+        "llm_provider": llm_provider,
+        "llm_base_url": llm_base_url,
         "llm_model": llm_model,
+        "llm_temperature": llm_temperature,
+        "llm_api_key": llm_api_key,
         "thinking": thinking,
+        "aliyun_access_key_id": access_key_id,
+        "aliyun_access_key_secret": access_key_secret,
+        "nls_app_key": nls_app_key,
+        "nls_region": nls_region,
     }
 
 
+def _apply_nls_region(settings: Settings, old_region: str) -> None:
+    """Update derived NLS endpoints when the region changes at runtime."""
+    region = settings.nls_region
+    if region.startswith("cn-"):
+        settings.nls_token_domain = f"nls-meta.{region}.aliyuncs.com"
+        settings.nls_token_version = "2019-02-28"
+    else:
+        settings.nls_token_domain = f"nlsmeta.{region}.aliyuncs.com"
+        settings.nls_token_version = "2019-07-17"
+
+    old_asr = f"https://nls-gateway-{old_region}.aliyuncs.com/stream/v1/asr"
+    new_asr = f"https://nls-gateway-{region}.aliyuncs.com/stream/v1/asr"
+    if not settings.nls_asr_url or settings.nls_asr_url == old_asr:
+        settings.nls_asr_url = new_asr
+
+    old_tts = f"https://nls-gateway-{old_region}.aliyuncs.com/stream/v1/tts"
+    new_tts = f"https://nls-gateway-{region}.aliyuncs.com/stream/v1/tts"
+    if not settings.nls_tts_url or settings.nls_tts_url == old_tts:
+        settings.nls_tts_url = new_tts
+
+
 def _apply(settings: Settings, config: dict[str, Any]) -> None:
+    old_region = settings.nls_region
     for key, attr in FIELD_MAP.items():
-        setattr(settings, attr, config[key])
+        value = config[key]
+        if attr == "disabled_tools":
+            value = tuple(value)
+        setattr(settings, attr, value)
+    if settings.nls_region != old_region:
+        _apply_nls_region(settings, old_region)
+
+
+def _clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Ignore blank/masked credential fields so a form save keeps secrets."""
+    clean = dict(payload)
+    for key in SECRET_FIELDS:
+        if key not in clean:
+            continue
+        raw = clean.get(key)
+        value = "" if raw is None else str(raw).strip()
+        if not value or "*" in value or "..." in value:
+            clean.pop(key, None)
+        else:
+            clean[key] = value
+    return clean
 
 
 class RuntimeSettingsStore:
@@ -129,6 +378,18 @@ class RuntimeSettingsStore:
 
     def defaults(self, settings: Settings) -> dict[str, Any]:
         return _snapshot(settings)
+
+    def _persisted_secret_keys(self) -> set[str]:
+        """Secret fields already overridden in the settings file."""
+        if not self.path.exists():
+            return set()
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        if not isinstance(raw, dict):
+            return set()
+        return {key for key in SECRET_FIELDS if key in raw}
 
     def load(self, settings: Settings) -> dict[str, Any]:
         """Apply persisted overrides if the file exists. Invalid files are ignored."""
@@ -147,12 +408,16 @@ class RuntimeSettingsStore:
 
         _apply(settings, config)
         logger.info(
-            "runtime settings loaded: voice=%s rate=%d volume=%d thinking=%s model=%s",
+            "runtime settings loaded: voice=%s rate=%d volume=%d thinking=%s "
+            "model=%s tools=%s idle=%ss history=%s",
             config["voice"],
             config["speech_rate"],
             config["volume"],
             config["thinking"],
             config["llm_model"],
+            config["tools_enabled"],
+            config["idle_timeout_s"],
+            config["max_history"],
         )
         return config
 
@@ -169,28 +434,59 @@ class RuntimeSettingsStore:
                 if defaults is None:
                     raise RuntimeSettingsError("defaults are not available")
                 config = _validate({**_snapshot(settings), **defaults})
+                persist_secrets: set[str] = set()
             else:
+                clean = _clean_payload(payload)
                 merged = _snapshot(settings)
-                merged.update({key: payload[key] for key in FIELD_MAP if key in payload})
+                merged.update({key: clean[key] for key in FIELD_MAP if key in clean})
+                # The UI no longer exposes a provider dropdown.  Infer the
+                # thinking dialect whenever the OpenAI-style URL/model changes.
+                if "llm_provider" not in clean and (
+                    "llm_base_url" in clean or "llm_model" in clean
+                ):
+                    merged["llm_provider"] = infer_llm_provider(
+                        str(merged.get("llm_base_url") or ""),
+                        str(merged.get("llm_model") or ""),
+                    )
                 config = _validate(merged)
+                # Only write secrets the admin explicitly set; otherwise the
+                # .env values stay in .env instead of being copied into JSON.
+                persist_secrets = self._persisted_secret_keys() | {
+                    key for key in SECRET_FIELDS if key in clean
+                }
 
             _apply(settings, config)
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            persisted = {
+                key: value
+                for key, value in config.items()
+                if key not in SECRET_FIELDS or key in persist_secrets
+            }
             tmp = self.path.with_name(self.path.name + ".tmp")
             tmp.write_text(
-                json.dumps(config, ensure_ascii=False, indent=2) + "\n",
+                json.dumps(persisted, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
             tmp.replace(self.path)
         logger.info(
-            "runtime settings updated: voice=%s rate=%d volume=%d thinking=%s model=%s",
+            "runtime settings updated: voice=%s rate=%d volume=%d thinking=%s "
+            "model=%s tools=%s idle=%ss history=%s",
             config["voice"],
             config["speech_rate"],
             config["volume"],
             config["thinking"],
             config["llm_model"],
+            config["tools_enabled"],
+            config["idle_timeout_s"],
+            config["max_history"],
         )
         return config
 
     def snapshot(self, settings: Settings) -> dict[str, Any]:
         return _snapshot(settings)
+
+    def public_snapshot(self, settings: Settings) -> dict[str, Any]:
+        return _public(_snapshot(settings))
+
+    def public_config(self, config: dict[str, Any]) -> dict[str, Any]:
+        return _public(config)

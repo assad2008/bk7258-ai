@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+import time
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -11,10 +13,13 @@ from fastapi.staticfiles import StaticFiles
 
 from .agent.tools import ToolRegistry
 from .api.routes import admin as admin_routes
+from .api.routes import admin_auth as admin_auth_routes
 from .api.routes import device as device_routes
 from .api.routes import health as health_routes
 from .api.routes import websocket as websocket_routes
+from .core.admin_auth import AdminAuthError, AdminStore
 from .core.paths import WEB_DIR
+from .core.prompt_presets import PromptPresetStore
 from .core.runtime_settings import RuntimeSettingsStore
 from .core.settings import Settings
 from .core.store import SessionStore
@@ -35,6 +40,67 @@ mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/svg+xml", ".svg")
 
 
+def _origin_hostname(origin: str) -> str:
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return ""
+    if parsed.scheme not in {"http", "https"}:
+        return ""
+    return (parsed.hostname or "").rstrip(".").lower()
+
+
+def _request_hostnames(request: Request) -> set[str]:
+    """Hostnames the request may legitimately have come from."""
+    hosts: set[str] = set()
+
+    def add(value: str) -> None:
+        for item in str(value or "").split(","):
+            item = item.strip()
+            if not item:
+                continue
+            # Headers may contain a bare host[:port] or a full URL.
+            candidate = item if "://" in item else "//" + item
+            try:
+                parsed = urlsplit(candidate)
+            except ValueError:
+                continue
+            host = (parsed.hostname or "").rstrip(".").lower()
+            if host:
+                hosts.add(host)
+
+    add(request.url.hostname or "")
+    add(request.headers.get("host", ""))
+    add(request.headers.get("x-forwarded-host", ""))
+    add(request.headers.get("x-original-host", ""))
+    return hosts
+
+
+def _admin_origin_allowed(request: Request, origin: str) -> bool:
+    """Compare origins by hostname, ignoring scheme/port and proxy rewrites.
+
+    ``Sec-Fetch-Site`` is handled separately: a modern browser's
+    ``same-origin`` is trusted because JavaScript cannot forge that header.
+    This hostname check is the fallback for older browsers and CLI clients.
+    """
+    settings = request.app.state.settings
+    origin_host = _origin_hostname(origin)
+    if not origin_host:
+        return False
+
+    for item in settings.admin_allowed_origins:
+        value = item.strip().rstrip("/")
+        if not value:
+            continue
+        allowed_host = (
+            _origin_hostname(value) if "://" in value else value.lower()
+        )
+        if allowed_host and allowed_host == origin_host:
+            return True
+
+    return origin_host in _request_hostnames(request)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     logging.basicConfig(
@@ -53,6 +119,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         store = SessionStore(settings.db_path)
         store.init()
 
+        admin_store = AdminStore(settings.data_dir / "admin.db")
+        admin_store.init()
+        app.state.admin = admin_store
+        app.state.prompt_presets = PromptPresetStore(
+            settings.data_dir / "prompt_presets.json"
+        )
+        app.state.nls_tokens = None
+        if bool(settings.admin_username) != bool(settings.admin_password):
+            logger.warning(
+                "ADMIN_USERNAME and ADMIN_PASSWORD must both be set; "
+                "skipping admin bootstrap"
+            )
+        elif settings.admin_username and settings.admin_password:
+            try:
+                created = admin_store.bootstrap(
+                    settings.admin_username,
+                    settings.admin_password,
+                )
+                if created is not None:
+                    logger.warning(
+                        "admin account created from ADMIN_USERNAME: %s",
+                        created["username"],
+                    )
+            except AdminAuthError as exc:
+                logger.error("ADMIN_USERNAME/ADMIN_PASSWORD bootstrap failed: %s", exc)
+        if not admin_store.has_users():
+            logger.warning(
+                "admin UI is not initialized: open /admin to create the first "
+                "account, or set ADMIN_USERNAME/ADMIN_PASSWORD"
+            )
+
         if settings.mock_pipeline:
             asr = MockASR()
             llm = MockLLM()
@@ -60,6 +157,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.warning("MOCK_PIPELINE=1: ASR/LLM/TTS are local fakes")
         else:
             token_provider = NLSTokenProvider(settings)
+            app.state.nls_tokens = token_provider
             asr = AlibabaASR(settings, token_provider)
             tts = AlibabaTTS(settings, token_provider)
             if settings.llm_provider == "mock":
@@ -93,6 +191,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             tools=tools,
         )
         app.state.active_sessions = 0
+        app.state.started_at = time.time()
 
         if not settings.configured():
             logger.warning(
@@ -129,13 +228,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
-    # Static assets for the admin page. The page itself stays behind the
-    # token prompt at /admin; these files only contain HTML/CSS/JS.
+    # Static assets for the admin page. The page itself shows the login form;
+    # these files only contain HTML/CSS/JS.
     app.mount(
         "/admin/assets",
         StaticFiles(directory=WEB_DIR / "assets"),
         name="admin-assets",
     )
+
+    @app.middleware("http")
+    async def admin_csrf_guard(request: Request, call_next):
+        path = request.url.path
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and (
+            path == "/admin" or path.startswith("/admin/")
+        ):
+            site = request.headers.get("sec-fetch-site", "").strip().lower()
+            if site == "cross-site":
+                return JSONResponse(
+                    status_code=403, content={"detail": "拒绝跨站请求"}
+                )
+
+            origin = request.headers.get("origin")
+            if origin:
+                # Browsers set same-origin for genuine fetches from this page.
+                # Trust it even when a reverse proxy rewrites Host; cross-site
+                # was already rejected above and JS cannot forge this header.
+                if site == "same-origin" and _origin_hostname(origin):
+                    pass
+                elif not _admin_origin_allowed(request, origin):
+                    logger.warning(
+                        "admin origin rejected: origin=%r host=%r "
+                        "forwarded_host=%r path=%s",
+                        origin,
+                        request.headers.get("host", ""),
+                        request.headers.get("x-forwarded-host", ""),
+                        path,
+                    )
+                    return JSONResponse(
+                        status_code=403,
+                        content={
+                            "detail": "请求来源不匹配，反向代理可设置 "
+                            "ADMIN_ALLOWED_ORIGINS"
+                        },
+                    )
+        return await call_next(request)
 
     @app.middleware("http")
     async def access_log(request: Request, call_next):
@@ -147,6 +283,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_routes.router)
     app.include_router(device_routes.router)
+    app.include_router(admin_auth_routes.router)
     app.include_router(admin_routes.router)
     app.include_router(websocket_routes.router)
 

@@ -1,78 +1,169 @@
 /**
  * HTTP client for the /admin API.
  *
- * The admin token is never stored on the server: the browser keeps it in
- * localStorage and every request sends it in the X-Admin-Token header.
+ * Login state is an HttpOnly cookie set by POST /admin/auth/login, so the
+ * browser never stores a token in JavaScript.  Every request uses
+ * `credentials: "same-origin"` to send the cookie.
  */
-export const TOKEN_STORAGE_KEY = 'bk7258_agent_admin_token';
-
 export class AdminApi {
-  /**
-   * @param {() => string} tokenProvider Returns the token for the next request.
-   */
-  constructor(tokenProvider = () => localStorage.getItem(TOKEN_STORAGE_KEY) || '') {
-    this.tokenProvider = tokenProvider;
-  }
-
-  rememberToken(token) {
-    localStorage.setItem(TOKEN_STORAGE_KEY, token);
-  }
-
-  forgetToken() {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-  }
-
   async request(path, { method = 'GET', body } = {}) {
     const headers = new Headers();
-    headers.set('X-Admin-Token', this.tokenProvider());
     if (body !== undefined) {
       headers.set('Content-Type', 'application/json');
     }
 
-    const response = await fetch(path, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    let response;
+    try {
+      response = await fetch(path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+    } catch (error) {
+      const wrapped = new Error('无法连接服务，请检查网络或服务是否启动');
+      wrapped.cause = error;
+      throw wrapped;
+    }
     if (!response.ok) {
       throw await this._toError(response);
     }
     return response;
   }
 
+  async status() {
+    return (await this.request('/admin/auth/status')).json();
+  }
+
+  async login(username, password) {
+    return (
+      await this.request('/admin/auth/login', {
+        method: 'POST',
+        body: { username, password },
+      })
+    ).json();
+  }
+
+  async logout() {
+    return (await this.request('/admin/auth/logout', { method: 'POST' })).json();
+  }
+
+  async me() {
+    return (await this.request('/admin/auth/me')).json();
+  }
+
+  async setup(payload) {
+    return (
+      await this.request('/admin/auth/setup', { method: 'POST', body: payload })
+    ).json();
+  }
+
+  async changePassword(payload) {
+    return (
+      await this.request('/admin/auth/password', {
+        method: 'POST',
+        body: payload,
+      })
+    ).json();
+  }
+
+  async dashboard() {
+    return (await this.request('/admin/api/dashboard')).json();
+  }
+
   async fetchSettings() {
-    const response = await this.request('/admin/settings');
-    return response.json();
+    return (await this.request('/admin/api/settings')).json();
   }
 
   async updateSettings(payload) {
-    const response = await this.request('/admin/settings', {
-      method: 'POST',
-      body: payload,
-    });
-    return response.json();
+    return (
+      await this.request('/admin/api/settings', { method: 'POST', body: payload })
+    ).json();
   }
 
   async synthesizePreview(payload) {
-    const response = await this.request('/admin/tts/preview', {
+    const response = await this.request('/admin/api/tts/preview', {
       method: 'POST',
       body: payload,
     });
     return response.blob();
   }
 
+  async testLlm(payload) {
+    return (
+      await this.request('/admin/api/llm/test', {
+        method: 'POST',
+        body: payload,
+      })
+    ).json();
+  }
+
+  async presets() {
+    return (await this.request('/admin/api/presets')).json();
+  }
+
+  async createPreset(payload) {
+    return (
+      await this.request('/admin/api/presets', {
+        method: 'POST',
+        body: payload,
+      })
+    ).json();
+  }
+
+  async deletePreset(presetId) {
+    return (
+      await this.request('/admin/api/presets/' + encodeURIComponent(presetId), {
+        method: 'DELETE',
+      })
+    ).json();
+  }
+
+  async sessions(params = {}) {
+    return (await this.request('/admin/api/sessions?' + _query(params))).json();
+  }
+
+  async session(sessionId) {
+    return (
+      await this.request('/admin/api/sessions/' + encodeURIComponent(sessionId))
+    ).json();
+  }
+
+  async audit(params = {}) {
+    return (await this.request('/admin/api/audit?' + _query(params))).json();
+  }
+
   async _toError(response) {
     let detail = '';
     try {
       const body = await response.json();
-      detail = body.detail || '';
+      detail = body.detail || body.message || '';
     } catch (_) {
       /* Response body is not JSON. */
     }
-    if (response.status === 401) return new Error('管理 Token 不正确');
-    if (response.status === 403) {
-      return new Error('后台未启用：请在 .env 设置 ADMIN_TOKEN 并重启服务');
+
+    let message = detail;
+    if (!message) {
+      if (response.status === 401) message = '请先登录';
+      else if (response.status === 403) message = '没有权限或后台未初始化';
+      else if (response.status === 429) message = '尝试次数过多，请稍后再试';
+      else message = 'HTTP ' + response.status;
     }
-    return new Error(detail || ('HTTP ' + response.status));
+
+    const error = new Error(message);
+    error.status = response.status;
+    error.detail = detail;
+    return error;
   }
+}
+
+function _query(params) {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') {
+      search.set(key, String(value));
+    }
+  }
+  return search.toString();
 }
