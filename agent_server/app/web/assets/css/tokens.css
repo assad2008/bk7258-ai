@@ -1,0 +1,13 @@
+/* Design tokens shared by every stylesheet. */
+:root {
+  --bg: #f6f4ef;
+  --card: #fffdf9;
+  --ink: #2d2a26;
+  --muted: #7b746b;
+  --line: #e6e0d6;
+  --accent: #d97745;
+  --accent-dark: #b85f32;
+  --ok: #2f7d5b;
+  --err: #b23b3b;
+  --busy: #a06a1f;
+}

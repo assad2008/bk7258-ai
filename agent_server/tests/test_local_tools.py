@@ -7,12 +7,12 @@ import json
 
 import pytest
 
-from app import calc
-from app.city_tz import resolve_city_timezone
-from app.cn_holidays import holiday_report, holiday_year, status_for
-from app.settings import Settings
-from app.solar_terms import solar_terms, term_context
-from app.tools import ToolRegistry
+from app.knowledge import calc
+from app.knowledge.city_tz import resolve_city_timezone
+from app.knowledge.cn_holidays import holiday_report, holiday_year, status_for
+from app.core.settings import Settings
+from app.knowledge.solar_terms import solar_terms, term_context
+from app.agent.tools import ToolRegistry
 
 
 class FakeWeather:

@@ -9,9 +9,9 @@ import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from app.qweather_auth import QWeatherJwtAuth
-from app.settings import Settings
-from app.weather import WeatherService
+from app.integrations.qweather_auth import QWeatherJwtAuth
+from app.core.settings import Settings
+from app.integrations.weather import WeatherService
 
 
 def _private_key_b64() -> tuple[str, Ed25519PrivateKey]:

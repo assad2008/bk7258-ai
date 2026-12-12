@@ -1,0 +1,43 @@
+/* Reset, typography and form controls. */
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: radial-gradient(circle at top, #fff8ee 0, var(--bg) 45%);
+  color: var(--ink);
+  font: 15px/1.55 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+h1 { margin: 0; font-size: 26px; letter-spacing: .5px; }
+
+input, select, textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+  padding: 10px 12px;
+  font: inherit;
+}
+
+textarea { resize: vertical; min-height: 140px; }
+
+button {
+  border: 0;
+  border-radius: 10px;
+  padding: 10px 16px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover { background: var(--accent-dark); }
+button.ghost { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+button.ghost:hover { background: #f3eee6; }
+button.danger { color: var(--err); }
+button:disabled { opacity: .55; cursor: wait; }
+
+audio { width: 100%; margin-top: 12px; }
+
+code { background: #f1ece4; padding: 1px 5px; border-radius: 4px; }

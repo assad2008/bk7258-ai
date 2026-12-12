@@ -3,8 +3,8 @@ from __future__ import annotations
 import math
 import struct
 
-from app.pipeline import EnergyVAD
-from app.settings import Settings
+from app.services.pipeline import EnergyVAD
+from app.core.settings import Settings
 
 FRAME_SAMPLES = 320
 

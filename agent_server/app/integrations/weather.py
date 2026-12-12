@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 
 from .qweather_auth import QWeatherJwtAuth
-from .settings import Settings
+from ..core.settings import Settings
 
 logger = logging.getLogger(__name__)
 

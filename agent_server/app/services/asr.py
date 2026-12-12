@@ -6,7 +6,7 @@ import logging
 import httpx
 
 from .nls_token import NLSTokenProvider
-from .settings import Settings
+from ..core.settings import Settings
 
 logger = logging.getLogger(__name__)
 

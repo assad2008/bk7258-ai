@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import websockets
 
-from app import protocol
+from app.core import protocol
 
 FRAME_SAMPLES = 320
 

@@ -6,12 +6,12 @@ import json
 
 import httpx
 
-from app.llm import OpenAICompatibleLLM
-from app.lunar import lunar_info
-from app.settings import Settings
-from app.tools import ToolRegistry
-from app.weather import WeatherService
-from app.web_search import DeepSeekWebSearch
+from app.services.llm import OpenAICompatibleLLM
+from app.knowledge.lunar import lunar_info
+from app.core.settings import Settings
+from app.agent.tools import ToolRegistry
+from app.integrations.weather import WeatherService
+from app.integrations.web_search import DeepSeekWebSearch
 
 
 def test_lunar_known_dates() -> None:

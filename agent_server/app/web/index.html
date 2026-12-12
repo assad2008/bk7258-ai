@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小艾语音后台</title>
+<link rel="stylesheet" href="/admin/assets/css/tokens.css">
+<link rel="stylesheet" href="/admin/assets/css/base.css">
+<link rel="stylesheet" href="/admin/assets/css/layout.css">
+</head>
+<body>
+<header>
+  <h1>小艾语音后台</h1>
+  <p class="sub">音色 · 语速 · 人设 · 模型思考模式。修改后对下一轮对话生效。</p>
+  <div class="token-row">
+    <input id="token" type="password" placeholder="管理 Token（.env 里的 ADMIN_TOKEN）" autocomplete="current-password">
+    <button id="load">进入</button>
+    <button id="forget" class="ghost" type="button">退出</button>
+  </div>
+  <div id="status" class="status">请输入管理 Token。</div>
+</header>
+
+<main id="main" hidden>
+  <section class="card">
+    <h2>音色与语速</h2>
+    <label class="field" for="voice">音色</label>
+    <select id="voice"></select>
+    <p id="voiceDesc" class="hint"></p>
+
+    <label class="field" for="rate">语速 <span id="rateVal" class="value">0</span></label>
+    <div class="range-line">
+      <input id="rate" type="range" min="-500" max="500" step="10" value="0">
+      <span id="rateHint" class="hint">1.00x（正常）</span>
+    </div>
+
+    <label class="field" for="volume">音量 <span id="volumeVal" class="value">50</span></label>
+    <div class="range-line">
+      <input id="volume" type="range" min="0" max="100" step="5" value="50">
+      <span class="hint">0–100</span>
+    </div>
+
+    <div class="row">
+      <button id="preview" class="ghost" type="button">试听当前音色</button>
+      <span id="previewHint" class="hint"></span>
+    </div>
+    <audio id="audio" controls hidden></audio>
+  </section>
+
+  <section class="card">
+    <h2>人设</h2>
+    <label class="field" for="prompt">系统提示词（性格、称呼、说话风格、边界）</label>
+    <textarea id="prompt" maxlength="4000" spellcheck="false"></textarea>
+    <p class="hint"><span id="promptCount">0</span> / 4000 字。保存后从下一轮对话开始生效。</p>
+  </section>
+
+  <section class="card">
+    <h2>模型</h2>
+    <label class="field" for="model">模型名称</label>
+    <input id="model" maxlength="80" spellcheck="false" placeholder="deepseek-flash">
+    <p id="providerHint" class="hint"></p>
+    <label class="check"><input id="thinking" type="checkbox"> 开启模型思考模式（更慢、更严谨；默认关闭）</label>
+    <p class="hint">关闭思考能明显降低首句延迟。DeepSeek 会发送 <code>thinking: disabled</code>。</p>
+  </section>
+
+  <div class="actions">
+    <button id="save" type="button">保存设置</button>
+    <button id="reload" class="ghost" type="button">重新加载</button>
+    <button id="reset" class="ghost danger" type="button">恢复默认</button>
+  </div>
+  <p class="footer">设置保存在服务端 <code>data/agent_settings.json</code>，会覆盖 <code>.env</code> 中的初始值；“恢复默认”回到 <code>.env</code> 的值。</p>
+</main>
+
+<script type="module" src="/admin/assets/js/main.js"></script>
+</body>
+</html>

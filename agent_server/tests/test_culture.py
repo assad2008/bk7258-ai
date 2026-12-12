@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from app.culture import CultureError, all_items, get_content, library_size
-from app.settings import Settings
-from app.tools import ToolRegistry
+from app.knowledge.culture import CultureError, all_items, get_content, library_size
+from app.core.settings import Settings
+from app.agent.tools import ToolRegistry
 
 
 class FakeWeather:

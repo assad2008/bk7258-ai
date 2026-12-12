@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from app.math_quiz import MathQuiz, MathQuizError, parse_answer
-from app.settings import Settings
-from app.tools import ToolContext, ToolRegistry
+from app.knowledge.math_quiz import MathQuiz, MathQuizError, parse_answer
+from app.core.settings import Settings
+from app.agent.tools import ToolContext, ToolRegistry
 
 
 class FakeWeather:

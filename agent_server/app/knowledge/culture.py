@@ -1,8 +1,9 @@
 """Local children's culture library: poems, idiom stories and bedtime stories.
 
-The corpus lives in ``app/culture_data/*.json`` so it can be edited without
-touching code.  Poems are public-domain classical Chinese poems; the idiom
-retellings and bedtime stories are short original texts written for this toy.
+The corpus lives in ``app/knowledge/culture_data/*.json`` so it can be edited
+without touching code.  Poems are public-domain classical Chinese poems; the
+idiom retellings and bedtime stories are short original texts written for this
+toy.
 """
 from __future__ import annotations
 

@@ -14,13 +14,13 @@ from functools import lru_cache
 from typing import Any, Awaitable, Callable
 from zoneinfo import ZoneInfo
 
-from . import calc, cn_holidays, culture, solar_terms
-from .city_tz import resolve_city_timezone
-from .lunar import LunarError, lunar_info
-from .math_quiz import MathQuiz
-from .settings import Settings
-from .weather import WeatherError, WeatherService
-from .web_search import DeepSeekWebSearch, WebSearchError
+from ..core.settings import Settings
+from ..integrations.weather import WeatherError, WeatherService
+from ..integrations.web_search import DeepSeekWebSearch, WebSearchError
+from ..knowledge import calc, cn_holidays, culture, solar_terms
+from ..knowledge.city_tz import resolve_city_timezone
+from ..knowledge.lunar import LunarError, lunar_info
+from ..knowledge.math_quiz import MathQuiz
 
 logger = logging.getLogger(__name__)
 

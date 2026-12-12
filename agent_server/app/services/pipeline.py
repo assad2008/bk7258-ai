@@ -8,11 +8,10 @@ import time
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from .intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
-from .protocol import (
+from ..agent.intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
+from ..agent.tools import ToolContext
+from ..core.protocol import (
     FRAME_BYTES,
-    FRAME_MS,
-    SAMPLE_RATE,
     agent_activity,
     agent_command,
     chunk_pcm,
@@ -22,9 +21,8 @@ from .protocol import (
     request_text,
     response_audio_done,
 )
-from .runtime_settings import RuntimeSettingsError
-from .settings import Settings
-from .tools import ToolContext
+from ..core.runtime_settings import RuntimeSettingsError
+from ..core.settings import Settings
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +164,7 @@ class ConnectionSession:
         ]
 
     async def run(self) -> None:
-        from . import protocol
+        from ..core import protocol
 
         settings = self.pipeline.settings
         if self.pipeline.store is not None:
@@ -415,7 +413,7 @@ class ConnectionSession:
         )
 
     async def on_audio(self, data: bytes) -> None:
-        from . import protocol
+        from ..core import protocol
 
         if self._ending:
             return

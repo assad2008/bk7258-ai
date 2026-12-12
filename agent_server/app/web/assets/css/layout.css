@@ -1,0 +1,43 @@
+/* Page layout: header, cards, status line and action bar. */
+header, main { max-width: 860px; margin: 0 auto; padding: 0 18px; }
+header { padding-top: 34px; }
+
+.sub { margin: 6px 0 22px; color: var(--muted); }
+
+.token-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.token-row input { flex: 1 1 260px; }
+
+.status { min-height: 24px; margin: 12px 0 0; color: var(--muted); }
+.status.ok { color: var(--ok); }
+.status.err { color: var(--err); }
+.status.busy { color: var(--busy); }
+
+main { padding-bottom: 60px; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 20px 20px 16px;
+  margin-top: 16px;
+  box-shadow: 0 8px 24px rgba(90, 70, 40, .05);
+}
+.card h2 { margin: 0 0 14px; font-size: 17px; }
+
+label.field { display: block; margin: 13px 0 6px; font-weight: 600; font-size: 14px; }
+.hint { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+
+.row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.range-line { display: flex; align-items: center; gap: 12px; }
+.range-line input[type=range] { flex: 1; padding: 0; border: 0; background: transparent; }
+.value { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; color: var(--accent-dark); font-weight: 700; }
+
+.check { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-weight: 600; }
+.check input { width: auto; }
+
+.actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 22px; }
+.actions button { min-width: 110px; }
+
+.tag { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #f0e6da; color: var(--accent-dark); font-size: 12px; font-weight: 600; }
+
+.footer { margin-top: 22px; color: var(--muted); font-size: 12px; }

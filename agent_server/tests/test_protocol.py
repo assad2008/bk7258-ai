@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from app import protocol
+from app.core import protocol
 
 
 def test_frame_roundtrip() -> None:

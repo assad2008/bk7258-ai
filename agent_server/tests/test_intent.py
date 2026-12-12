@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
+from app.agent.intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
 
 
 @pytest.mark.parametrize(

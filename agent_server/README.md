@@ -22,6 +22,31 @@ BK7258 扬声器播放
 **运行时不再依赖 Agora / ConvoAI。** 音频通道复用固件已有的 Beken WebSocket
 （`bk_wss`），服务端完全自己实现 ASR/LLM/TTS。
 
+### 1.1 代码结构
+
+```text
+agent_server/
+├── app/
+│   ├── main.py            # 应用工厂 + lifespan，只负责组装各层
+│   ├── api/               # HTTP/WebSocket 层
+│   │   ├── dependencies.py
+│   │   ├── security.py
+│   │   └── routes/        # health / device / admin / websocket
+│   ├── core/              # 配置、协议、运行时设置、会话存储、音频工具
+│   ├── services/          # ASR / LLM / TTS / 对话管线（含 VAD）
+│   ├── agent/             # 意图识别 + LLM 工具
+│   ├── integrations/      # 和风天气、JWT、联网搜索
+│   ├── knowledge/         # 本地知识/计算：农历、节气、节假日、诗词、口算
+│   └── web/               # /admin 前端（无构建，见 web/README.md）
+├── tests/
+├── scripts/
+├── deploy/
+└── data/                  # 运行时生成（gitignore）
+```
+
+依赖方向：`api` → `services`/`agent`/`core`，`services` → `agent`/`core`，
+`agent` → `integrations`/`knowledge`/`core`；`core` 不依赖其他层。
+
 ---
 
 ## 2. 为什么不是原来的 `/agent/start`
@@ -286,6 +311,9 @@ http://<服务器IP>:<端口>/admin
 - **模型**：模型名 + 是否开启思考模式。默认关闭；DeepSeek 会发送
   `{"thinking":{"type":"disabled"}}`，首句延迟明显更低。
 
+前端源码在 `app/web/`（HTML + CSS + 原生 ES Module，无构建步骤），目录结构和
+本地调试方法见 `app/web/README.md`。
+
 服务端设置保存在 `data/agent_settings.json`，优先级高于 `.env`；点“恢复默认”回到
 `.env` 的初始值。`ADMIN_TOKEN` 为空时后台 API 会被禁用（403）。板子下一次唤醒时
 会用它自己的配置覆盖服务端设置。
@@ -301,7 +329,7 @@ http://<服务器IP>:<端口>/admin
 | `calculate` | 数学表达式、单位换算 | 本地安全 AST 求值 + 单位表 |
 | `get_solar_term` | 二十四节气日期和时间 | 本地天文计算（UTC+8） |
 | `get_holiday` | 法定节假日、调休上班、放假天数 | 内置国务院 2026–2027 安排 |
-| `get_culture_content` | 古诗词、成语故事、睡前故事 | 本地语料库 `app/culture_data/*.json` |
+| `get_culture_content` | 古诗词、成语故事、睡前故事 | 本地语料库 `app/knowledge/culture_data/*.json` |
 | `math_quiz` | 数学口算游戏：出题、判题、计分 | 本地出题，按 WSS 会话保存状态 |
 | `get_weather` | 当前天气 + 未来 3 天预报 | 和风天气（配 API Key 或 JWT 时）或 Open-Meteo（免 Key） |
 | `get_air_quality` | AQI、污染等级、主要污染物、PM2.5 | 和风天气 `/v7/air/now`（需凭据） |
@@ -317,8 +345,8 @@ http://<服务器IP>:<端口>/admin
   直接回答，避免无限调用工具。
 - `calculate` 使用 AST 白名单求值，不会执行任意代码；支持四则运算、乘方、开方、三角函数（弧度）、对数、阶乘等，单位换算支持长度、重量、温度、面积、体积、速度、时间、数据量和压力，并接受中文单位名（公里、斤、摄氏度、GB 等）。
 - `get_solar_term` 用天文公式计算 1900–2100 年的二十四节气（UTC+8，误差约几分钟）；不传年份时额外返回今天所处节气和下一个节气。
-- `get_holiday` 内置国务院 2026–2027 年节假日和调休安排，支持按年份或日期查询；数据是静态表，每年通知发布后需要更新 `app/cn_holidays.py`。
-- `get_culture_content` 的 `kind` 取 `poem` / `idiom` / `story`，可按 `title`、`author`（仅诗词）或 `keyword` 查找；都不传时随机推荐，并避免最近 4 条重复。语料在 `app/culture_data/`：`poems.json`（76 首，含 50 首从《唐诗三百首》挑选的五绝/七绝）、`idioms.json`（70 个成语故事）、`stories.json`（12 个原创睡前故事），按现有字段追加 JSON 即可扩充，无需改代码。古诗为公版作品，成语故事和睡前故事为本项目原创短文。
+- `get_holiday` 内置国务院 2026–2027 年节假日和调休安排，支持按年份或日期查询；数据是静态表，每年通知发布后需要更新 `app/knowledge/cn_holidays.py`。
+- `get_culture_content` 的 `kind` 取 `poem` / `idiom` / `story`，可按 `title`、`author`（仅诗词）或 `keyword` 查找；都不传时随机推荐，并避免最近 4 条重复。语料在 `app/knowledge/culture_data/`：`poems.json`（76 首，含 50 首从《唐诗三百首》挑选的五绝/七绝）、`idioms.json`（70 个成语故事）、`stories.json`（12 个原创睡前故事），按现有字段追加 JSON 即可扩充，无需改代码。古诗为公版作品，成语故事和睡前故事为本项目原创短文。
 - `math_quiz` 按 WebSocket 会话保存状态（`ToolContext.session_key`），默认每局 5 题、`easy/mixed`；支持 `start/answer/next/stop/status`。答对自动下一题，答错一次给提示，第二次公布答案；答案只保存在服务端，支持阿拉伯数字和中文数字（`15`、`十五`），会话结束时自动清理。难度：`easy` 1–2 年级、`medium` 3–4 年级、`hard` 5–6 年级；题型：`add/sub/mul/div/mixed`。
 - 天气默认使用 Open-Meteo，无需 Key。国内部署更稳可以配置
   [和风天气](https://console.qweather.com/) 的项目凭据，支持两种认证方式：

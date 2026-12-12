@@ -3,11 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 
-from app.asr import MockASR
-from app.llm import MockLLM
-from app.pipeline import AgentPipeline, ConnectionSession
-from app.settings import Settings
-from app.tts import MockTTS
+from app.services.asr import MockASR
+from app.services.llm import MockLLM
+from app.services.pipeline import AgentPipeline, ConnectionSession
+from app.core.settings import Settings
+from app.services.tts import MockTTS
 
 
 class FakeWebSocket:

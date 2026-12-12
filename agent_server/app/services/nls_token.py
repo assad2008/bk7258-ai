@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .settings import Settings
+from ..core.settings import Settings
 
 logger = logging.getLogger(__name__)
 

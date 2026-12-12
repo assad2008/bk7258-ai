@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from app.llm import _request_body
-from app.runtime_settings import RuntimeSettingsError, RuntimeSettingsStore
-from app.settings import Settings
+from app.services.llm import _request_body
+from app.core.runtime_settings import RuntimeSettingsError, RuntimeSettingsStore
+from app.core.settings import Settings
 
 
 def test_runtime_settings_roundtrip(tmp_path) -> None:
